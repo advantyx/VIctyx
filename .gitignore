@@ -1,0 +1,34 @@
+/target
+**/*.rs.bk
+
+# VIctyx: scripts/play.ps1 keeps saves and derived files here by default.
+/data
+/cache
+
+# The launcher's -Shortcut output (made per PC)
+/VIctyx.lnk
+/scripts/assets/victyx.ico
+/VIctyx.exe
+/launcher/obj/
+# Python bytecode from the tool test suites (tools/*/test_*.py)
+__pycache__/
+*.pyc
+
+# Prevent accidental commits of game, Windows, driver, or local runtime files
+*.exe
+*.dll
+*.rpf
+*.xvd
+*.dxil
+*.log
+*.cab
+*.msi
+.xwin-cache/
+linux.env
+*.local.env
+
+# Local devenv / direnv state
+.devenv*
+.direnv/
+devenv.local.nix
+devenv.local.yaml
