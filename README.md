@@ -1,4 +1,6 @@
-# VIctyx
+<p align="center">
+  <img src="docs/images/banner.png" alt="VIctyx" width="760">
+</p>
 
 VIctyx runs an Xbox Series title natively on Windows, from your own copy of the game. It needs a DirectX 12 card, uses
 the card's ray tracing hardware, and has its own launcher, performance panels and settings menu.
@@ -11,6 +13,11 @@ game's developer or publisher.
 
 This is beta 0.1. It has been tested on one PC: Radeon RX 7900 XTX, Ryzen 7 9800X3D, 32 GB of RAM, Windows 10. NVIDIA
 and Intel cards, smaller cards and Linux have not been tried with it yet, so reports from other PCs are very welcome.
+
+<p align="center">
+  <img src="docs/images/launcher.png" alt="The launcher: presets, and the settings that change the frame rate" width="49%">
+  <img src="docs/images/launcher-graphics.png" alt="The launcher's Graphics page: the game's own quality settings" width="49%">
+</p>
 
 ## What it has
 
