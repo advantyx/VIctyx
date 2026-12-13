@@ -1569,7 +1569,8 @@ pub(super) mod gpu {
             let dyn_body = [vop2(0x07, 0, 2, vgpr(1))];
             let base = eval_shader(0, &dyn_body, &pair_cases);
             let fast = eval_shader(2, &dyn_body, &pair_cases);
-            for ((label_b, b_res), (label_f, f_res)) in base.iter().zip(fast.iter()) {
+            let one_compare = eval_shader(8, &dyn_body, &pair_cases);
+            for ((label_b, b_res), (label_f, f_res)) in base.iter().chain(&base).zip(fast.iter().chain(&one_compare)) {
                 assert_eq!(label_b, label_f);
                 for (&[a, b, ..], (&g0, &g1)) in pair_cases.iter().zip(b_res.iter().zip(f_res.iter())) {
                     assert!(
@@ -1839,6 +1840,10 @@ pub(super) mod gpu {
             assert_eq!(crate::emit::lower::resolve_host_float_bits(0b111, false), 0);
             assert_eq!(crate::emit::lower::resolve_host_float_bits(0b111, true), 0b111);
             assert_eq!(crate::emit::lower::resolve_host_float_bits(0b101, true), 0b101);
+            // the one compare is no vendor's own; only AMD has it unasked
+            assert_eq!(crate::emit::lower::resolve_host_float_bits(0b1111, false), 0b1000);
+            assert_eq!(crate::emit::lower::default_host_float_bits(true), 0b1000);
+            assert_eq!(crate::emit::lower::default_host_float_bits(false) & 0b1000, 0);
 
             let max_body = [vop2(0x10, 0, 2, vgpr(1))];
             let prev_wave = crate::emit::lower::TEST_HOST_WAVE32.replace(Some(true));
@@ -5725,7 +5730,7 @@ pub(super) mod gpu {
         let constant = [host_float_tests::vop2(0x07, 0, 2, 245)]; // v_mul_legacy_f32 v0, -2.0, v2
         let constant_cases = [[0, p0, 0, 0], [0, n0, 0, 0], [0, 3.0f32.to_bits(), 0, 0]];
         let constant_want = [p0, p0, (-6.0f32).to_bits()];
-        for bits in [0, 2, 7] {
+        for bits in [0, 2, 7, 8] {
             for (what, body, cases, want) in [
                 ("finite * finite", &finite_both[..], &finite_both_cases[..], &finite_both_want[..]),
                 ("finite * any", &finite_one[..], &finite_one_cases[..], &finite_one_want[..]),

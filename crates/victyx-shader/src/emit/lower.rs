@@ -5815,20 +5815,27 @@ fn minmax_equal_here() -> bool {
     super::minmax_equal()
 }
 
+/// The fast-paths in use where `VICTYX_HOST_FLOAT` says nothing: the three of NVIDIA's there, the
+/// one compare on AMD, whose compiler makes shorter code of it.
+pub(crate) fn default_host_float_bits(is_amd: bool) -> u32 {
+    if is_amd { 0b1000 } else { 0b111 }
+}
+
 pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool) -> u32 {
-    if is_nvidia { raw_bits & 0b111 } else { 0 }
+    raw_bits & if is_nvidia { 0b1111 } else { 0b1000 }
 }
 
 /// Bitmask of enabled host float fast-paths (bit 0: FMax/FMin, bit 1: legacy_mul,
-/// bit 2: med3 clamp). Defaults to `7` (`0b111`) on NVIDIA (and `0` on non-NVIDIA
-/// via [`resolve_host_float_bits`]); override with `VICTYX_HOST_FLOAT=0` (off) or `1..7`.
+/// bit 2: med3 clamp; bit 3, on every host: one compare in legacy_mul).
+/// Defaults to [`default_host_float_bits`]; bits 0..2 are NVIDIA's alone
+/// ([`resolve_host_float_bits`]); override with `VICTYX_HOST_FLOAT=0` (off) or `1..15`.
 pub fn host_float_bits() -> u32 {
     #[cfg(test)]
     if let Some(bits) = TEST_HOST_FLOAT_BITS.get() {
-        return bits & 0b111;
+        return bits & 0b1111;
     }
-    static ASKED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    let bits = *ASKED.get_or_init(|| {
+    static ASKED: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| {
         std::env::var("VICTYX_HOST_FLOAT").ok().and_then(|v| {
             let s = v.trim();
             if s == "0" || s.eq_ignore_ascii_case("off") {
@@ -5836,10 +5843,11 @@ pub fn host_float_bits() -> u32 {
             } else if s == "1" || s.eq_ignore_ascii_case("on") {
                 Some(0b111)
             } else {
-                s.parse::<u32>().ok().map(|b| b & 0b111)
+                s.parse::<u32>().ok().map(|b| b & 0b1111)
             }
-        }).unwrap_or(0b111)
+        })
     });
+    let bits = asked.unwrap_or_else(|| default_host_float_bits(host_is_amd()));
     resolve_host_float_bits(bits, host_nvidia())
 }
 
@@ -9797,7 +9805,7 @@ impl<'a> Lower<'a> {
         // NVIDIA host float fast-path (default ON on NVIDIA): with one never-zero
         // factor, only the other one's compare is left. Finite factors are not enough
         // to drop a compare: `-3 * 0` is -0 where the legacy product is +0.
-        if host_float_bits() & 2 != 0 {
+        if host_float_bits() & 0b1010 != 0 {
             let asked = if nonzero_a {
                 Some(b)
             } else if nonzero_b {
@@ -9812,6 +9820,14 @@ impl<'a> Lower<'a> {
             }
         }
         let zero = self.s.m.f32(0);
+        // One compare for both: the smaller magnitude is zero where either is. `FMin`
+        // gives the other operand for a NaN, so 0 × NaN is found as well.
+        if host_float_bits() & 8 != 0 {
+            let (a, b) = (self.unary(6, a), self.unary(6, b));
+            let least = self.binary(36, a, b);
+            let z = self.s.m.cmp(c, pred::OEQ, least, zero);
+            return self.s.m.select(c, z, zero, m);
+        }
         let az = self.s.m.cmp(c, pred::OEQ, a, zero);
         let bz = self.s.m.cmp(c, pred::OEQ, b, zero);
         let z = self.s.m.bin(c, Bin::Or, az, bz);
