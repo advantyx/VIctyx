@@ -374,12 +374,22 @@ fn loop_report_enabled(value: Option<&std::ffi::OsStr>) -> bool {
 ///   512 backward guarded-demand simplification (opt-in; default `127`
 ///   keeps it off, `639` enables it with the established passes, `1023`
 ///   enables all passes).
+///   4096 a block that two arms of a choice in a loop share copied into
+///   each (on an AMD host unless a number says otherwise: it is AMD's
+///   compiler that takes fewer registers for it).
 ///
-/// Part of the translation: the shader cache keys on it (`victyx-gpu`'s
-/// does).
+/// The variable is read once; the host is asked at each call (it is told
+/// when the device is made). Part of the translation: the shader cache keys
+/// on it (`victyx-gpu`'s does).
 pub fn shader_opt() -> u32 {
-    static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *PASSES.get_or_init(|| parse_shader_opt(std::env::var("VICTYX_SHADER_OPT").ok().as_deref()))
+    static ASKED: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let asked = *ASKED.get_or_init(|| asked_shader_opt(std::env::var("VICTYX_SHADER_OPT").ok().as_deref()));
+    asked.unwrap_or_else(default_shader_opt)
+}
+
+/// The passes run where `VICTYX_SHADER_OPT` names none.
+fn default_shader_opt() -> u32 {
+    bitcode::opt::DEFAULT | if lower::host_is_amd() { bitcode::opt::TAILS } else { 0 }
 }
 
 /// Whether mesh primitive exports strip edge flags from their vertex indices.
@@ -441,21 +451,21 @@ fn parse_shader_number(value: Option<&str>) -> Option<u128> {
 /// `docs/environment-variables.md` -- instead of falling back to the
 /// established passes, at any width (a past-`u128::MAX` value truncates
 /// the same way, rather than saturating to all-ones).
-fn parse_shader_opt(value: Option<&str>) -> u32 {
-    let Some((digits, radix)) = shader_number_digits(value) else {
-        return bitcode::opt::DEFAULT;
-    };
+fn asked_shader_opt(value: Option<&str>) -> Option<u32> {
+    let (digits, radix) = shader_number_digits(value)?;
     if digits.is_empty() {
-        return bitcode::opt::DEFAULT;
+        return None;
     }
     let mut low: u32 = 0;
     for c in digits.chars() {
-        let Some(d) = c.to_digit(radix) else {
-            return bitcode::opt::DEFAULT;
-        };
-        low = low.wrapping_mul(radix).wrapping_add(d);
+        low = low.wrapping_mul(radix).wrapping_add(c.to_digit(radix)?);
     }
-    low & (bitcode::opt::ALL | bitcode::opt::LAST)
+    Some(low & (bitcode::opt::ALL | bitcode::opt::LAST))
+}
+
+#[cfg(test)]
+fn parse_shader_opt(value: Option<&str>) -> u32 {
+    asked_shader_opt(value).unwrap_or_else(default_shader_opt)
 }
 
 /// `VICTYX_SHADER_LOOP_LIMIT`'s value; the default when it is unset,
@@ -471,7 +481,7 @@ fn parse_loop_limit(value: Option<&str>) -> u32 {
 
 #[cfg(test)]
 mod shader_env_tests {
-    use super::bitcode::opt::{ALL, DEFAULT, LAST};
+    use super::bitcode::opt::{ALL, DEFAULT, LAST, TAILS};
     use super::{DEFAULT_LOOP_LIMIT, parse_loop_limit, parse_shader_opt};
 
     #[test]
@@ -480,6 +490,23 @@ mod shader_env_tests {
             assert_eq!(parse_shader_opt(Some(value)), 16, "{value:?}");
         }
         assert_eq!(parse_shader_opt(Some("0X1F")), 0x1F);
+    }
+
+    /// Shared tails are copied for AMD's compiler unless a number is given.
+    #[test]
+    fn shader_opt_follows_the_host_only_where_nothing_is_asked() {
+        struct Host(Option<bool>);
+        impl Drop for Host {
+            fn drop(&mut self) {
+                super::lower::TEST_HOST_AMD.set(self.0);
+            }
+        }
+        let _host = Host(super::lower::TEST_HOST_AMD.replace(Some(true)));
+        assert_eq!(parse_shader_opt(None), DEFAULT | TAILS);
+        assert_eq!(parse_shader_opt(Some("127")), 127);
+        assert_eq!(parse_shader_opt(Some("0")), 0);
+        super::lower::TEST_HOST_AMD.set(Some(false));
+        assert_eq!(parse_shader_opt(None), DEFAULT);
     }
 
     #[test]

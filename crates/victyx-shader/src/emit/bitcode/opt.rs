@@ -62,6 +62,7 @@ use std::hash::{Hash, Hasher};
 mod guarded_facts;
 mod nest;
 mod remat;
+mod tails;
 
 use super::{
     Attr, Bin, Cast, Const, Func, FxHashMap, FxHasher, Inst, MdDef, Module, Op, Term, Ty, TypeDef,
@@ -104,8 +105,12 @@ pub const REMAT: u32 = 1024;
 /// joins along the dominator tree (`nest.rs`), after every other pass. Not in [`ALL`]:
 /// [`FOLD`] would take the empty joins away again.
 pub const NEST: u32 = 2048;
+/// VIctyx (on an AMD host by default): a join in a loop that a branch's region is entered by from the side is
+/// copied into each block that jumps to it (`tails.rs`), after every other pass. Not in
+/// [`ALL`]: [`REUSE`] could join what it copied again.
+pub const TAILS: u32 = 4096;
 /// The passes outside [`ALL`] that `VICTYX_SHADER_OPT` can ask for, run after the others.
-pub const LAST: u32 = REMAT | NEST;
+pub const LAST: u32 = REMAT | NEST | TAILS;
 /// The passes over the module (including opt-in [`HOIST`], [`LICM`] and [`GUARDED`]).
 pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | FIXED | HOIST | LICM | GUARDED;
 /// The passes enabled by default (everything except opt-in [`HOIST`], [`LICM`] and [`GUARDED`]).
@@ -758,6 +763,10 @@ impl Module {
             if !dead_clean {
                 let effects = self.effects();
                 self.drop_dead_insts(&effects);
+            }
+            // (Once the dead are gone: a join's size counts what is written.)
+            if passes & TAILS != 0 {
+                self.copy_tails();
             }
             self.drop_unused_functions();
             self.drop_unused_tables();
