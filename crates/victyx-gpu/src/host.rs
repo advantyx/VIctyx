@@ -4476,7 +4476,7 @@ fn create() -> windows::core::Result<Host> {
         }
         // NVIDIA's graphics stages read user data at rows the driver cannot know
         // (`victyx_shader::emit::USER_ZERO`), whichever way the device was chosen;
-        // `VICTYX_HOST_FLOAT` only acts there too.
+        // `VICTYX_HOST_FLOAT`'s fast-paths follow the vendor too.
         let vendor = adapter
             .as_ref()
             .and_then(|a| a.GetDesc1().ok())

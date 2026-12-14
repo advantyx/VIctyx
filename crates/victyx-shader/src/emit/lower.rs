@@ -5815,19 +5815,22 @@ fn minmax_equal_here() -> bool {
     super::minmax_equal()
 }
 
-/// The fast-paths in use where `VICTYX_HOST_FLOAT` says nothing: the three of NVIDIA's there, the
-/// one compare on AMD, whose compiler makes shorter code of it.
+/// The fast-paths in use where `VICTYX_HOST_FLOAT` says nothing: bits 0 to 2 on NVIDIA; bits 0, 2
+/// and 3 on AMD, whose maximum and minimum order -0 below +0 as the console's do (RDNA ISA,
+/// `V_MAX_F32`), so DXIL's FMax and FMin are the console's there with nothing beside them.
 pub(crate) fn default_host_float_bits(is_amd: bool) -> u32 {
-    if is_amd { 0b1000 } else { 0b111 }
+    if is_amd { 0b1101 } else { 0b111 }
 }
 
-pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool) -> u32 {
-    raw_bits & if is_nvidia { 0b1111 } else { 0b1000 }
+/// The bits of `raw_bits` a host may take: the hardware's own maximum and minimum (bits 0 and 2)
+/// only where they are known to be the console's.
+pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool, is_amd: bool) -> u32 {
+    raw_bits & if is_nvidia { 0b1111 } else if is_amd { 0b1101 } else { 0b1000 }
 }
 
 /// Bitmask of enabled host float fast-paths (bit 0: FMax/FMin, bit 1: legacy_mul,
 /// bit 2: med3 clamp; bit 3, on every host: one compare in legacy_mul).
-/// Defaults to [`default_host_float_bits`]; bits 0..2 are NVIDIA's alone
+/// Defaults to [`default_host_float_bits`], within what the host may take
 /// ([`resolve_host_float_bits`]); override with `VICTYX_HOST_FLOAT=0` (off) or `1..15`.
 pub fn host_float_bits() -> u32 {
     #[cfg(test)]
@@ -5848,7 +5851,7 @@ pub fn host_float_bits() -> u32 {
         })
     });
     let bits = asked.unwrap_or_else(|| default_host_float_bits(host_is_amd()));
-    resolve_host_float_bits(bits, host_nvidia())
+    resolve_host_float_bits(bits, host_nvidia(), host_is_amd())
 }
 
 #[cfg(test)]
@@ -9064,7 +9067,8 @@ impl<'a> Lower<'a> {
     fn max_min(&mut self, max: bool, a: V, b: V) -> V {
         let c = self.cur;
         let r = self.binary(if max { 35 } else { 36 }, a, b);
-        // NVIDIA native FMax/FMin (ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4).
+        // Bit 0: native FMax/FMin where the hardware orders the zeros as the console does (the
+        // NVIDIA form ported from longroad 630bdb4 / VIctory-RTX 7ef45ba4).
         // Also unconditionally skip the 9-op -0/+0 ordering fixup whenever (-0, +0) is
         // impossible: identical operands, either operand a non-zero non-subnormal constant,
         // or both operands provably non-negative (sign bit 0).

@@ -1837,23 +1837,25 @@ pub(super) mod gpu {
 
         #[test]
         fn wave32_non_nvidia_keeps_host_float_disabled_while_nvidia_enables_it() {
-            assert_eq!(crate::emit::lower::resolve_host_float_bits(0b111, false), 0);
-            assert_eq!(crate::emit::lower::resolve_host_float_bits(0b111, true), 0b111);
-            assert_eq!(crate::emit::lower::resolve_host_float_bits(0b101, true), 0b101);
+            assert_eq!(crate::emit::lower::resolve_host_float_bits(0b111, false, false), 0);
+            assert_eq!(crate::emit::lower::resolve_host_float_bits(0b111, true, false), 0b111);
+            assert_eq!(crate::emit::lower::resolve_host_float_bits(0b101, true, false), 0b101);
             // the one compare is no vendor's own; only AMD has it unasked
-            assert_eq!(crate::emit::lower::resolve_host_float_bits(0b1111, false), 0b1000);
-            assert_eq!(crate::emit::lower::default_host_float_bits(true), 0b1000);
+            assert_eq!(crate::emit::lower::resolve_host_float_bits(0b1111, false, false), 0b1000);
+            // AMD orders the zeros as the console, and has the one compare besides
+            assert_eq!(crate::emit::lower::resolve_host_float_bits(0b1111, false, true), 0b1101);
+            assert_eq!(crate::emit::lower::default_host_float_bits(true), 0b1101);
             assert_eq!(crate::emit::lower::default_host_float_bits(false) & 0b1000, 0);
 
             let max_body = [vop2(0x10, 0, 2, vgpr(1))];
             let prev_wave = crate::emit::lower::TEST_HOST_WAVE32.replace(Some(true));
             let base_w32 = with_float_bits(0, || build_valu_cs(&max_body).dxil);
             let non_nv_w32 = with_float_bits(
-                crate::emit::lower::resolve_host_float_bits(0b111, false),
+                crate::emit::lower::resolve_host_float_bits(0b111, false, false),
                 || build_valu_cs(&max_body).dxil,
             );
             let nv_w32 = with_float_bits(
-                crate::emit::lower::resolve_host_float_bits(0b111, true),
+                crate::emit::lower::resolve_host_float_bits(0b111, true, false),
                 || build_valu_cs(&max_body).dxil,
             );
             crate::emit::lower::TEST_HOST_WAVE32.set(prev_wave);
