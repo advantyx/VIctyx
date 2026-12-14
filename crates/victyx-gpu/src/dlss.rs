@@ -375,6 +375,11 @@ fn lit_scale(width: i32, height: i32, scale: f64) -> f64 {
 /// Each side `scale` of the output's, to the nearest line of the title's
 /// grid ([`GRID`]) that is not past the output's.
 fn scaled_size(width: i32, height: i32, scale: f64) -> (i32, i32) {
+    // Native is every line of the output, on the grid or not: the line below would leave a
+    // 1080-line output 8 short, and the picture scaled by them.
+    if scale >= 1.0 {
+        return (width.max(1), height.max(1));
+    }
     let side = |output: i32| {
         let lines = (f64::from(output) * scale / f64::from(GRID) + 0.5).floor() as i32;
         lines.min(output / GRID).max(1) * GRID
@@ -2040,6 +2045,7 @@ mod tests {
             }
         }
         assert_eq!(rendered(3840, 2160, 1.0), (3840, 2160));
+        assert_eq!(rendered(1920, 1080, 1.0), (1920, 1080));
     }
 
     #[test]

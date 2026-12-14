@@ -101,7 +101,12 @@
 //! ([`Locked::unlend`]): only what is handed out stays lent. Once the pause
 //! is over the budget goes back to the lowered one at every hand-out and
 //! release: at once where the pause held it under, with the use where it
-//! lent past ([`repaid`]), never under the use.
+//! lent past ([`repaid`]), never under the use. Until then the small
+//! hand-outs' room ([`limit_for`]) is counted from what the pool held as the
+//! pause ended ([`LENT`]): counted from the lowered budget it would be used
+//! up by the loan, every small hand-out would be refused, and the title,
+//! which waits for some of them without its pause, would stop its frames
+//! until the loan is all but repaid.
 //!
 //! **The GPU side.** Nothing of the arena is on the card: a buffer whose
 //! memory lies in it has a piece of the layer's buffers (`crate::pieces`),
@@ -223,6 +228,10 @@ static CEILING: AtomicU64 = AtomicU64::new(0);
 /// The count of looks at the card ([`crate::cardmem::room`]) that
 /// [`CEILING`] was last set at.
 static CEILING_LOOK: AtomicU64 = AtomicU64::new(0);
+/// What the pool held, over the lowered budget, as the last pause ended; 0
+/// once the budget is back at the lowered one ([`Locked::limit_for`]).
+/// Written under the title's lock.
+static LENT: AtomicU64 = AtomicU64::new(0);
 /// Loans made since the start ([`Locked::lend`]).
 static LOANS: AtomicU64 = AtomicU64::new(0);
 /// What was said in the streaming pause held now ([`SAID_LENT`],
@@ -543,7 +552,16 @@ impl Locked {
     fn limit_for(&self, bytes: u64) -> u64 {
         let lowered = LOWERED.load(Relaxed);
         let base = if lowered == 0 { self.budget() } else { lowered.min(self.budget()) };
-        limit_for(bytes, base, OWN_BUDGET.load(Relaxed)).max(self.budget())
+        let own = OWN_BUDGET.load(Relaxed);
+        // A loan not repaid yet takes none of the small hand-outs' room. In the pause the
+        // card's room bounds them ([`Locked::lend`]).
+        let lent = LENT.load(Relaxed);
+        let base = if lent != 0 && own != 0 && bytes <= SMALL_MOST && !self.streaming_pause() {
+            base.max(lent)
+        } else {
+            base
+        };
+        limit_for(bytes, base, own).max(self.budget())
     }
 
     /// A hand-out of `asked` bytes does not fit under the budget as the
@@ -673,8 +691,11 @@ impl Locked {
             if CEILING.load(Relaxed) == 0 && budget == lowered && PAUSE_SAID.load(Relaxed) == 0 {
                 return Pause::Off;
             }
-            CEILING.store(0, Relaxed);
-            if PAUSE_SAID.swap(0, Relaxed) != 0 {
+            let said = PAUSE_SAID.swap(0, Relaxed) != 0;
+            if CEILING.swap(0, Relaxed) != 0 || said {
+                LENT.store(repaid(budget, lowered, self.used()), Relaxed);
+            }
+            if said {
                 tracing::info!(
                     loans = LOANS.load(Relaxed),
                     "streamed memory: the title's streaming pause is over with the budget at {} MB (in use {} MB); \
@@ -686,6 +707,9 @@ impl Locked {
                 );
             }
             let to = if budget < lowered { lowered } else { repaid(budget, lowered, self.used()) };
+            if to == lowered {
+                LENT.store(0, Relaxed);
+            }
             if to != budget {
                 self.set_budget(to);
                 if budget > lowered && to == lowered {
@@ -2737,6 +2761,7 @@ mod tests {
             T_PAUSE.store(0, Relaxed);
             OWN.store(0, Relaxed);
             LOWERED.store(0, Relaxed);
+            LENT.store(0, Relaxed);
             CEILING.store(0, Relaxed);
             LOANS.store(0, Relaxed);
             install(
@@ -3624,6 +3649,8 @@ mod tests {
         T_PAUSE.store(0, Relaxed);
         OWN.store(3977 * MIB, Relaxed);
         LOWERED.store(lowered, Relaxed);
+        OWN_BUDGET.store(0, Relaxed);
+        LENT.store(0, Relaxed);
         CEILING.store(0, Relaxed);
         LOANS.store(0, Relaxed);
         PAUSE_SAID.store(0, Relaxed);
@@ -3667,6 +3694,40 @@ mod tests {
         TEST_USED.store(2000 * MIB, Relaxed);
         assert!(!t.lend(4 * MIB));
         assert_eq!(TEST_BUDGET.load(Relaxed), 2000 * MIB);
+    }
+
+    /// While a loan is not repaid, small hand-outs keep their room past what
+    /// the pool held as the pause ended, and large ones get nothing; once it
+    /// is repaid the room is past the lowered budget again.
+    #[test]
+    fn small_hand_outs_keep_their_room_while_a_loan_is_repaid() {
+        let (low, small) = (2000 * MIB, 64 << 10);
+        let _serial = title_of_statics(low, low);
+        OWN_BUDGET.store(3977 * MIB, Relaxed);
+        let t = Locked::take();
+        assert_eq!(t.limit_for(small), low + SMALL_ROOM);
+        T_PAUSE.store(STREAMING_PAUSE, Relaxed);
+        assert!(t.lend(600 * MIB));
+        TEST_USED.store(2600 * MIB, Relaxed);
+        T_PAUSE.store(0, Relaxed);
+        t.settle();
+        assert_eq!(t.limit_for(small), 2600 * MIB + SMALL_ROOM);
+        assert_eq!(t.limit_for(SMALL_MOST + 1), 2600 * MIB);
+        // The use falls: the budget follows, the small ones' limit stays.
+        TEST_USED.store(2300 * MIB, Relaxed);
+        t.settle();
+        assert_eq!(t.limit_for(small), 2600 * MIB + SMALL_ROOM);
+        assert_eq!(t.limit_for(SMALL_MOST + 1), 2300 * MIB);
+        // Small hand-outs raise the use, never the budget or their own limit.
+        TEST_USED.store(2700 * MIB, Relaxed);
+        t.settle();
+        assert_eq!(t.limit_for(small), 2600 * MIB + SMALL_ROOM);
+        assert_eq!(t.limit_for(SMALL_MOST + 1), 2300 * MIB);
+        TEST_USED.store(1990 * MIB, Relaxed);
+        t.settle();
+        assert_eq!(t.limit_for(small), low + SMALL_ROOM);
+        assert_eq!(t.limit_for(SMALL_MOST + 1), low);
+        OWN_BUDGET.store(0, Relaxed);
     }
 
     /// A resource map of `sizes`, all virtual chunks, as the title lays one

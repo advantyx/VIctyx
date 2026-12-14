@@ -1115,7 +1115,8 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
                 Some((_, v)) => *v,
                 None => pick.map_or(0.5, |i| opt.def.choices[i].value),
             };
-            let side = |x: u32| (((x as f64 * r) / 16.0).round() as u32 * 16).max(16);
+            // (Native is the output's own size: `victyx_gpu::dlss`'s `scaled_size`.)
+            let side = |x: u32| if r >= 1.0 { x } else { (((x as f64 * r) / 16.0).round() as u32 * 16).max(16) };
             // (`auto`, 0: the engine picks the size as it runs; there is none to show.)
             (r > 0.0).then(|| (side(w), side(h)))
         }
