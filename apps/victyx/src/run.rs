@@ -256,6 +256,8 @@ pub fn run(
     // (asked, never applied unasked).
     if execute {
         victyx_hle::settings::recommend::offer();
+        // From here a frame may say a line: none waits for the log's drive.
+        victyx_core::later::start();
     }
     if let Some(res) = victyx_hle::settings::requested_resolution() {
         let series_s = matches!(console, Console::SeriesS);
@@ -323,6 +325,7 @@ pub fn run(
     crate::hooks::settings(&hash, image.base());
     crate::hooks::lod_scale(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
+    crate::hooks::full_turns(&hash, image.base());
     // The vignette switch (F10), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { victyx_hle::screenfx::install(&hash, image.base()) };

@@ -230,11 +230,13 @@
           <ControlTemplate TargetType="RadioButton">
             <Grid Background="Transparent">
               <TextBlock x:Name="t" Text="{TemplateBinding Content}" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource Dim}" VerticalAlignment="Center" Margin="12,0"/>
+              <Ellipse x:Name="dot" Width="8" Height="8" Fill="{StaticResource Accent}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,7,2,0" Visibility="Collapsed"/>
               <Rectangle x:Name="r" Height="3" VerticalAlignment="Bottom" Margin="10,0" Fill="{StaticResource Accent}" Visibility="Collapsed"/>
             </Grid>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="t" Property="Foreground" Value="{StaticResource Text}"/></Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="t" Property="Foreground" Value="{StaticResource Text}"/></Trigger>
+              <Trigger Property="Tag" Value="new"><Setter TargetName="dot" Property="Visibility" Value="Visible"/></Trigger>
               <Trigger Property="IsChecked" Value="True">
                 <Setter TargetName="t" Property="Foreground" Value="{StaticResource Text}"/>
                 <Setter TargetName="r" Property="Visibility" Value="Visible"/>

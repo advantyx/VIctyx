@@ -4251,6 +4251,7 @@ pub fn preload_done(made: u64) -> ! {
     if let Some(hook) = PRELOAD_EXIT.get() {
         hook();
     }
+    victyx_core::later::finish();
     std::process::exit(0);
 }
 

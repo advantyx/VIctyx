@@ -26,8 +26,6 @@ struct Recorder {
     presented: u64,
     /// What held the rate at each picture of the last minute, for the large panel.
     course: detail::Course,
-    /// The threads' processor times, read about once a second while the large panel shows.
-    threads: victyx_ui::threads::Watch,
     /// The size the record was last painted for: at another it is painted at once.
     size: super::perf::Size,
     to_paint: Sender<Snapshot>,
@@ -43,8 +41,9 @@ pub(super) fn paints(size: super::perf::Size) -> bool {
 static RECORDER: Mutex<Option<Recorder>> = Mutex::new(None);
 
 /// The processor time each of this process's threads has used so far (100 ns), for
-/// `victyx_ui::threads`: a snapshot of the threads and a query of each, about a tenth of a
-/// millisecond for the title's hundred, asked once a second and only with the large panel on.
+/// `victyx_ui::threads`. Windows gives the threads of every process at once, which takes it
+/// milliseconds: never on a thread a frame waits for. Asked once a second by the painting thread,
+/// and only with the large panel on.
 #[cfg(windows)]
 fn threads_used() -> Vec<victyx_ui::threads::Used> {
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
@@ -105,7 +104,6 @@ pub(super) fn frame(presents: super::perf::PresentCount) {
         presents,
         presented: 0,
         course: detail::Course::default(),
-        threads: victyx_ui::threads::Watch::default(),
         size,
         to_paint: painter(),
     });
@@ -169,17 +167,12 @@ impl Recorder {
             recent: self.meter.recent(graph),
             busy,
             more: medium.then(|| more_now(title, busy, lows)),
-            detail: large.then(|| {
-                let at = Instant::now();
-                if self.threads.due(at) {
-                    self.threads.read(at, threads_used());
-                }
-                detail::Detail {
-                    lows,
-                    falls: detail::falls(self.meter.times()),
-                    course: self.course.all(),
-                    busiest: self.threads.load().map(|l| l.busiest),
-                }
+            detail: large.then(|| detail::Detail {
+                lows,
+                falls: detail::falls(self.meter.times()),
+                course: self.course.all(),
+                // The painting thread's to fill ([`paint_loop`]).
+                busiest: None,
             }),
             style: victyx_ui::Style {
                 scale: super::panels::scale(),
@@ -229,6 +222,7 @@ fn painter() -> Sender<Snapshot> {
 }
 
 fn paint_loop(from: Receiver<Snapshot>) {
+    let mut threads = victyx_ui::threads::Watch::default();
     while let Ok(mut s) = from.recv() {
         // Only the newest.
         while let Ok(newer) = from.try_recv() {
@@ -236,6 +230,13 @@ fn paint_loop(from: Receiver<Snapshot>) {
         }
         if RECORDER.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
             continue;
+        }
+        if let Some(d) = &mut s.detail {
+            let at = Instant::now();
+            if threads.due(at) {
+                threads.read(at, threads_used());
+            }
+            d.busiest = threads.load().map(|l| l.busiest);
         }
         let canvas = picture(&s);
         let strip = Arc::new((canvas.w, canvas.h, straight(&canvas.px)));
@@ -326,7 +327,7 @@ mod tests {
         for i in 0..frames {
             meter.put(i as f64, 10.0);
         }
-        Recorder { start: Instant::now(), meter, presents: super::super::perf::PresentCount::Layer(0), presented: 0, course: detail::Course::default(), threads: victyx_ui::threads::Watch::default(), size: super::super::perf::Size::Small, to_paint }
+        Recorder { start: Instant::now(), meter, presents: super::super::perf::PresentCount::Layer(0), presented: 0, course: detail::Course::default(), size: super::super::perf::Size::Small, to_paint }
     }
 
     /// The 1 % low is shown from 100 frames and includes the whole slow tail.

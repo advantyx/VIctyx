@@ -19,7 +19,7 @@
 Saves, settings and the shader cache go in `VIctyx-data` next to the VIctyx folder. **Open data folder** in the
 launcher shows it.
 
-AMD's FSR comes with VIctyx. NVIDIA's DLSS and truekeys (full keyboard and mouse controls) are one click each under
+AMD's FSR, NVIDIA's DLSS and truekeys (full keyboard and mouse controls) are one click each under
 **Add-ons**, downloaded from their makers.
 
 ## Presets

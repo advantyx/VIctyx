@@ -26,7 +26,7 @@
 //! decoded bytes; a result that does not fit is not stored (counted). The
 //! store stops taking entries at `VICTYX_DSTORAGE_CACHE_GB` of data
 //! (256 by default), or sooner when storing more would leave its drive
-//! with less than [`KEEP_FREE`] free ([`Room`]).
+//! with less than [`KEEP_FREE`] free ([`Room`]). On a hard drive it is off.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -229,6 +229,13 @@ pub(crate) fn open(dir: PathBuf) {
         .spawn(move || {
             let Some(store) = STORE.get() else { return };
             match load(store, &dir) {
+                // A hard drive: what is stored there is slower to read than to decode again, and the
+                // writes hold up every other use of the drive (a log line, a save, the page file)
+                // for seconds.
+                Ok(files) if super::seek_penalty(&files.data) == Some(true) => {
+                    fail_open_with(store, &STATE, &WRITING);
+                    tracing::info!(dir = %dir.display(), "dstorage store: off, its drive is a hard drive");
+                }
                 Ok(files) => {
                     STATE.store(READY, Release);
                     write(store, files);

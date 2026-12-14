@@ -1,9 +1,10 @@
 # Builds a Windows release: VIctyx-<Tag>.zip and VIctyx-Setup-<Tag>.exe, with SHA256SUMS.txt, into -Out.
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File tools\release\package.ps1 -Agility <folder> -Fsr <folder> -Out <folder>
+#   powershell -NoProfile -ExecutionPolicy Bypass -File tools\release\package.ps1 -Agility <folder> -Out <folder>
 #
 # -Agility  the unpacked NuGet package Microsoft.Direct3D.D3D12 1.620.2
-# -Fsr      AMD's three signed FidelityFX 2.4.0 DLLs with their license (amd-fidelityfx-license.md)
+# -Version  <beta>.<count>: 0.2.0 is Beta 0.2, and 0.2.1 the first experimental build made after it
+# -Channel  stable, or experimental (the launcher's Updates tab tells them apart)
 # -Target   Cargo's target folder for the release engine (default target\release-build)
 # -NoBuild  takes the engine already built there
 #
@@ -11,17 +12,20 @@
 # whole package is searched for them before it is packed.
 param(
     [Parameter(Mandatory)][string]$Agility,
-    [Parameter(Mandatory)][string]$Fsr,
     [Parameter(Mandatory)][string]$Out,
     [string]$Version = '0.1.0',
-    [string]$Name = 'beta 0.1',
-    [string]$Tag = 'beta-0.1',
+    [ValidateSet('stable', 'experimental')][string]$Channel = 'stable',
     [string]$Target,
     [int]$Jobs = 0,
     [switch]$NoBuild
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+if ($Version -notmatch '^(\d+\.\d+)\.(\d+)$') { throw "-Version is three numbers, such as 0.2.1." }
+$beta = $Matches[1]
+if (($Channel -eq 'stable') -ne ($Matches[2] -eq '0')) { throw "A stable release is $beta.0; an experimental build counts up from $beta.1." }
+$Name = if ($Channel -eq 'stable') { "Beta $beta" } else { "Experimental $Version" }
+$Tag = $Name.ToLowerInvariant().Replace(' ', '-')
 if (-not $Target) { $Target = Join-Path $root 'target\release-build' }
 $triple = 'x86_64-pc-windows-msvc'
 # (Named whole: a PC whose rustup defaults to the GNU host would build with that.)
@@ -65,7 +69,7 @@ if (Test-Path $stage) {
 }
 $bin = Join-Path $stage 'bin'
 $licenses = Join-Path $stage 'licenses'
-foreach ($d in 'D3D12', 'fsr', 'shader-replace') { New-Item -ItemType Directory -Force (Join-Path $bin $d) | Out-Null }
+foreach ($d in 'D3D12', 'shader-replace') { New-Item -ItemType Directory -Force (Join-Path $bin $d) | Out-Null }
 New-Item -ItemType Directory -Force $licenses | Out-Null
 
 Copy-Item -LiteralPath $engine -Destination $bin
@@ -75,13 +79,6 @@ if ($LASTEXITCODE) { throw 'The launcher was not built.' }
 $core = Join-Path $Agility 'build\native\bin\x64\D3D12Core.dll'
 if (-not (Get-Item -LiteralPath $core).VersionInfo.FileVersion.StartsWith('1.620.')) { throw "$core is not version 1.620." }
 Copy-Item -LiteralPath $core -Destination (Join-Path $bin 'D3D12')
-foreach ($f in 'loader', 'framegeneration', 'upscaler') {
-    $dll = Join-Path $Fsr "amd_fidelityfx_${f}_dx12.dll"
-    # The same files as the launcher's Add-ons tab fetches.
-    $hash = (Get-FileHash -LiteralPath $dll).Hash.ToLowerInvariant()
-    if (-not (Select-String -LiteralPath (Join-Path $root 'launcher\AddOns.cs') -SimpleMatch $hash -Quiet)) { throw "$dll is not the version launcher\AddOns.cs names." }
-    Copy-Item -LiteralPath $dll -Destination (Join-Path $bin 'fsr')
-}
 # Microsoft's C++ runtime beside the engine: not every Windows has it.
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vs = & $vswhere -latest -products * -property installationPath | Select-Object -First 1
@@ -108,7 +105,6 @@ foreach ($f in Get-ChildItem -LiteralPath $sources -Filter *.hlsl) {
 # --- Licenses -----------------------------------------------------------------------------------------------------
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $licenses 'VIctyx.txt')
 Copy-Item -LiteralPath (Join-Path $Agility 'LICENSE.txt') -Destination (Join-Path $licenses 'Microsoft-DirectX-12-runtime.txt')
-Copy-Item -LiteralPath (Join-Path $Fsr 'amd-fidelityfx-license.md') -Destination (Join-Path $licenses 'AMD-FidelityFX.txt')
 Push-Location $root
 try {
     $used = @(& cargo $toolchain tree -p victyx-engine -e normal --target $triple --prefix none -f '{p}') | ForEach-Object { ($_ -split ' ')[0, 1] -join ' ' } | Sort-Object -Unique
@@ -135,12 +131,18 @@ VIctyx $Name
 No game files are included. Saves, settings and prepared shaders go in VIctyx-data, beside this folder.
 F9 shows the performance panel in the game, F10 the settings.
 
-To update, replace VIctyx.exe and the bin folder, or run the setup and choose this folder.
+The launcher offers to download AMD FSR or NVIDIA DLSS, which make the game much faster.
+
+To update, use the launcher's Updates tab, or replace VIctyx.exe and the bin folder.
 
 Windows needed: 10 or 11, with a DirectX 12 card and a current graphics driver.
 Source code and help: https://github.com/advantyx/VIctyx
 VIctyx is free software under the GNU General Public License 3.0 or later: see the licenses folder.
 "@.Replace("`r`n", "`n").Replace("`n", "`r`n"), $utf8)
+
+# What the launcher's Updates tab reads of the copy it is in.
+$commit = (& git -C $root rev-parse HEAD).Trim()
+[IO.File]::WriteAllText((Join-Path $bin 'release.txt'), "tag=$Tag`nname=$Name`nchannel=$Channel`ncommit=$commit`n", $utf8)
 
 # --- Checks -------------------------------------------------------------------------------------------------------
 $all = @(Get-ChildItem -LiteralPath $stage -Recurse -File)
@@ -148,7 +150,7 @@ $latin = [Text.Encoding]::GetEncoding(28591)
 $private = @($env:USERNAME, $env:COMPUTERNAME, $cargoHome, $root) | Where-Object { $_ } | Sort-Object -Unique
 foreach ($f in $all) {
     # (Files of others, as they came.)
-    if ($f.FullName -like "$bin\fsr\*" -or $f.FullName -like "$bin\D3D12\*" -or $f.Name -match '^(msvcp|vcruntime)140') { continue }
+    if ($f.FullName -like "$bin\D3D12\*" -or $f.Name -match '^(msvcp|vcruntime)140') { continue }
     $bytes = [IO.File]::ReadAllBytes($f.FullName)
     foreach ($seen in $latin.GetString($bytes), [Text.Encoding]::Unicode.GetString($bytes)) {
         foreach ($w in $private) {

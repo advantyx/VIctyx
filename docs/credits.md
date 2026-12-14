@@ -36,6 +36,9 @@ Written anew for VIctyx unless the source file says it is ported:
 - **GIMZZY's larp:** the 16-bit interpolation fix and the benchmark route.
 - **skuza-oss/vodka** and its Radeon port: the busiest-thread reading, among others.
 - **sov87/larp-weather-fix** and **lowbit/ps5-gta6-weather:** the weather fix ([weather.md](weather.md)).
+- **MrEikka/jaxe:** the first Intel XeSS frame generation in a layer for this game.
+- **Androtim/MiniXS:** when a rebuilt ray tracing structure takes its slots.
+- **SASKOMANDO (SAS CNF LARP LAUNCHER) and moistman7:** the limit on fast camera turns that shortens motion vectors.
 - **Edynu/larp-amd-rdna** and **larp-amd-21x9-custom:** copying shared tails in shaders, for Radeon cards.
 - **OceanDrive, jaxe, larpcity-neo, Mandy** and **SousaTrashBin/larp:** named in the source where they are used.
 

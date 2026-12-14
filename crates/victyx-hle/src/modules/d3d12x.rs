@@ -42,6 +42,7 @@ fn host_gpu_failed(what: &str) -> ! {
             &[(victyx_gpu::pipeline::RELAUNCHED_AFTER_FAILURE, "1")],
         );
     }
+    victyx_core::later::finish();
     const DXGI_ERROR_DEVICE_REMOVED: u32 = 0x887A_0005;
     // SAFETY: ends our own process.
     unsafe { TerminateProcess(GetCurrentProcess(), DXGI_ERROR_DEVICE_REMOVED) };

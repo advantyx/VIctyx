@@ -1263,7 +1263,7 @@ fn end_at(at: u64) {
 /// its range of a [`Slab`], live on while a top level or a list holds them.
 fn ended(at: u64, gone: Option<Structure>) {
     // The heap slots that show it keep it until the title writes them again.
-    if let Some(old) = heap_slots().as_mut().and_then(|s| s.built.remove(&at)) {
+    if let Some(old) = heap_slots().as_mut().and_then(|s| s.end(at)) {
         crate::host::retire(old);
     }
     #[cfg(feature = "diagnostics")]
@@ -1853,6 +1853,22 @@ struct Slots {
     by_handle: HashMap<u64, (u64, Option<Shown>)>,
     /// By title address, the newest top level whose build has finished: what a slot shows.
     built: HashMap<u64, Shown>,
+    /// By title address, the host buffer (its name) the newest build there was recorded into, until
+    /// the title gives the memory back: what a [`Remake`] may still show.
+    recorded: HashMap<u64, u64>,
+}
+
+impl Slots {
+    /// Whether the top level built at `dest` into `gpu` is still the one there.
+    fn stands(&self, dest: u64, gpu: u64) -> bool {
+        self.recorded.get(&dest) == Some(&gpu)
+    }
+
+    /// The structure at `at` ends: what its slots show without another build, to be let go.
+    fn end(&mut self, at: u64) -> Option<Shown> {
+        self.recorded.remove(&at);
+        self.built.remove(&at)
+    }
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -1914,10 +1930,11 @@ pub(crate) fn show(handle: u64, title: u64, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> 
     Some(resource)
 }
 
-/// The top level at `dest` was built on `l` into `gpu` (its name), its bytes' span `span`: if
-/// the slots of `dest` do not show it yet (its first build), they show it once `l`'s
-/// submission has finished ([`Remake`]), the empty top level until then; else they keep what
-/// it holds now.
+/// The top level at `dest` was built on `l` into `gpu` (its name), its bytes' span `span`: the
+/// slots of `dest` show it, and keep what it holds now, once `l`'s submission has finished
+/// ([`Remake`]). Until then they keep what they have (before the first build the empty top level),
+/// also where it was built in place: a list recorded after this one may run before it, and reads
+/// the bottom levels of before.
 fn shown_built(
     l: &HostList,
     dest: u64,
@@ -1926,28 +1943,7 @@ fn shown_built(
     span: &Option<Arc<Span>>,
     holds: &Option<Arc<Holds>>,
 ) {
-    {
-        let mut s = heap_slots();
-        if let Some(s) = s.as_mut()
-            && s.built.get(&dest).is_some_and(|b| b.gpu == gpu)
-        {
-            // Built in place: the slots show this buffer already, and keep what it holds now
-            // (the bottom levels of before go once the submissions running now have finished;
-            // a list that binds the slots keeps them too, `heap_structures`).
-            let shown = s.built.get_mut(&dest).into_iter().chain(
-                s.by_handle.values_mut().filter(|(t, _)| *t == dest).filter_map(|(_, now)| now.as_mut()),
-            );
-            for now in shown.filter(|n| n.gpu == gpu) {
-                if let Some(old) = std::mem::replace(&mut now.holds, holds.clone()) {
-                    crate::host::retire(old);
-                }
-                if let Some(old) = std::mem::replace(&mut now.span, span.clone()) {
-                    crate::host::retire(old);
-                }
-            }
-            return;
-        }
-    }
+    heap_slots().get_or_insert_with(Slots::default).recorded.insert(dest, gpu);
     let shown = Shown { resource: resource.clone(), gpu, span: span.clone(), holds: holds.clone() };
     l.defer_host(move || {
         H[H_RETIRED].fetch_add(1, Ordering::Relaxed);
@@ -1968,15 +1964,25 @@ impl Drop for Remake {
         let handles: Vec<u64> = {
             let mut s = heap_slots();
             let s = s.get_or_insert_with(Slots::default);
-            let gpu = shown.gpu;
+            // Ended, or built anew in another buffer, since this build was recorded.
+            if !s.stands(self.dest, shown.gpu) {
+                crate::host::retire(shown);
+                return;
+            }
+            let mut other = Vec::new();
+            for (&handle, (_, now)) in s.by_handle.iter_mut().filter(|(_, (title, _))| *title == self.dest) {
+                match now {
+                    // It shows this buffer already, and keeps what it holds now.
+                    Some(now) if now.gpu == shown.gpu => {
+                        crate::host::retire(std::mem::replace(now, shown.clone()));
+                    }
+                    _ => other.push(handle),
+                }
+            }
             if let Some(old) = s.built.insert(self.dest, shown) {
                 crate::host::retire(old);
             }
-            s.by_handle
-                .iter()
-                .filter(|(_, (title, now))| *title == self.dest && now.as_ref().is_none_or(|n| n.gpu != gpu))
-                .map(|(&h, _)| h)
-                .collect()
+            other
         };
         // Only a slot that still holds a view of this top level: one the title wrote with
         // another view since leaves the registry.
@@ -6072,6 +6078,27 @@ mod meshlet_bounds_tests {
             ));
             assert_eq!(out, vec![0x7FC0_0000; 3], "failed to sanitize {bad_offset:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod slots_tests {
+    use super::Slots;
+
+    /// A build's slots are made when its submission has finished; by then the title may have given
+    /// the memory back, or have built there anew in another buffer.
+    #[test]
+    fn a_finished_build_is_shown_only_while_it_is_the_one_there() {
+        let (dest, other) = (0x1000, 0x2000);
+        let mut slots = Slots::default();
+        assert!(!slots.stands(dest, 1));
+        slots.recorded.insert(dest, 1);
+        slots.recorded.insert(other, 5);
+        assert!(slots.stands(dest, 1));
+        slots.recorded.insert(dest, 2);
+        assert!(!slots.stands(dest, 1) && slots.stands(dest, 2));
+        assert!(slots.end(dest).is_none());
+        assert!(!slots.stands(dest, 2) && slots.stands(other, 5));
     }
 }
 

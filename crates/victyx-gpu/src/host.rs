@@ -3853,6 +3853,8 @@ fn write_fatal(text: &str) {
         FatalSink::Log => tracing::error!("{text}"),
         FatalSink::Stderr => eprintln!("{text}"),
     }
+    // (Its callers end the process.)
+    victyx_core::later::finish();
 }
 
 /// In test builds, a refusal is logged and returns instead of exiting.
@@ -17705,6 +17707,9 @@ struct Presenter {
     ahead: Vec<(HostList, u64)>,
     hwnd: HWND,
     meter: Meter,
+    /// Intel's frame generation, while the swap chain is its own. Declared
+    /// last: it is destroyed after every reference to the swap chain.
+    xefg: Option<crate::xefg::Context>,
 }
 
 /// The profiler's plots (`victyx_tracy`), at each present: the frame's
@@ -21385,18 +21390,17 @@ impl Host {
                 frame,
                 "swap chain: its window was destroyed; making it again for the title's current window"
             );
-            // As before a resize: nothing of ours still holds a back buffer.
-            settle_now(WHY_SYNC);
-            crate::dlssfg::before_resize();
-            crate::slfg::resizing();
             // Also retire windows whose destruction we did not observe.
             window_destroyed(p.hwnd.0);
-            if let Some(p) = presenter.as_mut()
-                && let Some(proxy) = p.fsr_proxy.as_mut()
-            {
-                proxy.disable(p.swap_chain.as_raw());
-            }
-            *presenter = None;
+            self.let_go_of_swap_chain(&mut presenter);
+        }
+        // XeSS frame generation is a swap chain of Intel's: one maker's goes
+        // and the other's comes when it is picked or left.
+        let xess = crate::dlssfg::xess_count();
+        if presenter.as_ref().is_some_and(|p| p.xefg.is_some() != (xess > 0)) {
+            tracing::info!(frame, xess = xess > 0, "swap chain: making it again for another frame generation");
+            crate::dlssfg::stand_down(self);
+            self.let_go_of_swap_chain(&mut presenter);
         }
         if presenter.is_none() {
             *presenter = match self.presenter(width, height, format) {
@@ -21415,6 +21419,10 @@ impl Host {
             crate::slfg::resizing();
             if let Some(proxy) = p.fsr_proxy.as_mut() {
                 proxy.disable(p.swap_chain.as_raw());
+            }
+            if let Some(xefg) = p.xefg.as_mut() {
+                xefg.before_resize();
+                self.wait_for_graphics_queue();
             }
             let count = buffers();
             // SAFETY: no back buffer is held; every submission was waited for.
@@ -21453,7 +21461,14 @@ impl Host {
         // Streamline's frame generation (`crate::slfg`): the swap chain is
         // its own and generates at our present; VIctyx's own stays out.
         let streamline = crate::slfg::live();
+        // As does Intel's (`crate::xefg`), which takes the picture without
+        // the interface along: a plane's, else the copy taken of it.
+        let hudless = p.xefg.as_mut().and_then(|xefg| {
+            xefg.set_count(xess);
+            crate::hudless::presented(texture)
+        });
         if !streamline
+            && p.xefg.is_none()
             && crate::dlssfg::present(
                 self,
                 &p.swap_chain,
@@ -21557,6 +21572,17 @@ impl Host {
             // Diagnostics: rows for the pass recorder's flash detector.
             #[cfg(feature = "diagnostics")]
             let rows = crate::passrec::rows(list, texture, frame);
+            // (Before the planes go back to where the title has them.)
+            let mut kept = None;
+            if let Some(xefg) = p.xefg.as_mut() {
+                let hudless = if over.is_empty() {
+                    hudless.as_ref().map(|taken| (taken, crate::xefg::HUDLESS_COPY))
+                } else {
+                    whole.then_some((texture, crate::xefg::HUDLESS_PLANE))
+                };
+                let within = crate::planes::aspect_viewport([width, height]).map(|v| crate::slfg::picture_area(&v));
+                kept = xefg.tag(list, &crate::xefg::Picture { size: [width, height], format, within, hudless });
+            }
             crate::barriers::record_textures(list, &unread);
             if let Some((before, after)) = to_present {
                 list.ResourceBarrier(&[transition(&back, before, after)]);
@@ -21582,6 +21608,10 @@ impl Host {
                 // Until the list that copies from it has run.
                 retire(panel);
             }
+            if kept.is_some() || hudless.is_some() {
+                retire((kept, hudless));
+            }
+            let pace;
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
             }
@@ -21591,7 +21621,11 @@ impl Host {
                 if streamline {
                     crate::slfg::before_present(crate::reflex::presenting(), [width, height]);
                 }
+                if let Some(xefg) = &p.xefg {
+                    xefg.before_present();
+                }
                 presented(self.present_swap_chain(&p.swap_chain));
+                pace = p.xefg.as_mut().map(crate::xefg::Context::after_present);
                 if streamline {
                     crate::slfg::after_present();
                 }
@@ -21605,10 +21639,55 @@ impl Host {
             // before its present is made at all. What follows the swap
             // chain is the count of presents ([`presented`]).
             p.meter.frame(p.hwnd, None);
+            drop(presenter);
+            // Intel's wait before the title's next frame, with no lock held.
+            if let Some(pace) = pace {
+                pace.begin();
+            }
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]
             Some(false)
+        }
+    }
+
+    /// Drops the presenter: nothing of ours holds a back buffer then, and
+    /// nothing waits to be shown in its swap chain.
+    fn let_go_of_swap_chain(&self, presenter: &mut Option<Presenter>) {
+        settle_now(WHY_SYNC);
+        crate::dlssfg::before_resize();
+        crate::slfg::resizing();
+        let Some(mut p) = presenter.take() else { return };
+        if let Some(proxy) = p.fsr_proxy.as_mut() {
+            proxy.disable(p.swap_chain.as_raw());
+        }
+        if let Some(xefg) = p.xefg.as_mut() {
+            xefg.before_resize();
+        }
+        self.wait_for_graphics_queue();
+    }
+
+    /// Waits until the card has run all that was sent to the graphics queue,
+    /// by whomever: a frame generator's swap chain sends work of its own.
+    fn wait_for_graphics_queue(&self) {
+        // SAFETY: a fence and an event of our own, signalled on our queue;
+        // the event is closed once the wait for it has ended.
+        let waited = unsafe {
+            (|| -> windows::core::Result<()> {
+                let fence: ID3D12Fence = self.device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
+                let event = CreateEventW(None, false, false, None)?;
+                let sent = self
+                    .with_queue(crate::queues::GRAPHICS, |queue| queue.Signal(&fence, 1))
+                    .and_then(|()| fence.SetEventOnCompletion(1, event));
+                if sent.is_ok() {
+                    wait_card(event, "the swap chain's replacement");
+                }
+                let _ = windows::Win32::Foundation::CloseHandle(event);
+                sent
+            })()
+        };
+        if let Err(e) = waited {
+            tracing::warn!(error = %e, "swap chain: the graphics queue could not be waited for");
         }
     }
 
@@ -21704,7 +21783,15 @@ impl Host {
                 proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
             });
             let queue = &self.queues[crate::queues::GRAPHICS];
+            let intels = match crate::dlssfg::xess_count() {
+                0 => None,
+                count => crate::xefg::Context::make(&factory, &self.device, queue, hwnd, &desc, count)
+                    .inspect_err(|why| crate::dlssfg::give_up_xess(why))
+                    .ok(),
+            };
+            let (intels, xefg) = intels.unzip();
             let (swap_chain, fsr_proxy) = match proxied {
+                _ if intels.is_some() => (intels.expect("just seen"), None),
                 Some(Ok(swap_chain)) => {
                     crate::slfg::swap_chain_made(true, None);
                     (swap_chain, None)
@@ -21787,6 +21874,7 @@ impl Host {
                 ahead: Vec::new(),
                 hwnd,
                 meter: Meter::new(),
+                xefg,
             })
         }
     }

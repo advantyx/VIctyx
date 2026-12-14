@@ -22,7 +22,7 @@ mouse. After the first start, the game's settings are also in the launcher under
 
 ### How do I get DLSS, or full keyboard and mouse controls?
 
-Install **NVIDIA DLSS** or **truekeys** under **Add-ons** in the launcher. AMD's FSR comes with VIctyx.
+Install **AMD FSR**, **NVIDIA DLSS**, **Intel XeSS frame generation** or **truekeys** under **Add-ons** in the launcher.
 
 ### Why do I have to wait at the title screen?
 
@@ -58,8 +58,9 @@ They are read from the game's drive. An SSD helps, and so does a first drive thr
 
 ### Does VIctyx connect to the internet?
 
-Only when you press **Install** under **Add-ons**: the launcher then downloads that add-on from its maker's GitHub page.
-There is no update check, nothing about you is sent, and the game's own connections are blocked. With NVIDIA's frame
+The launcher asks GitHub for the list of VIctyx releases each time it opens. Turn that off with **Check for updates
+automatically** on the **Updates** tab. It downloads something only when you press **Update**, or **Install** under **Add-ons**,
+or after you turn on **Install updates automatically**. Nothing about you is sent, and the game's own connections are blocked. With NVIDIA's frame
 generation on, NVIDIA's own Streamline files may connect to NVIDIA.
 
 ### What if I don't trust a prebuilt program?

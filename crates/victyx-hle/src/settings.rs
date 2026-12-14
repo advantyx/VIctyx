@@ -363,6 +363,7 @@ fn env_with(
             "2" => Some(2.0),
             "3" => Some(3.0),
             "4" if s.target == Target::FrameGenerator => Some(4.0),
+            "5" if s.target == Target::FrameGenerator => Some(5.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // A strength from 0 to 1, or off.
@@ -472,7 +473,7 @@ fn env_values(s: &Setting) -> String {
         Target::Field { kind: Kind::Bool, .. } => "on, off, 1, 0, true, false, yes, no".to_owned(),
         Target::Field { .. } => "a whole number from 1 to 1000".to_owned(),
         Target::Upscaler => format!("{}, or 0 to 3", names()),
-        Target::FrameGenerator => format!("{}, or 1 to 4", names()),
+        Target::FrameGenerator => format!("{}, or 1 to 5", names()),
         Target::Sharpening => "off, or a number from 0 to 1".to_owned(),
         Target::Exposure => "off, or a number from -2 to 2".to_owned(),
         Target::HudPlacement | Target::HudScale | Target::Reflex | Target::Fov(_) => names(),

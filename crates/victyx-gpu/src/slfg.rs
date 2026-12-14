@@ -911,6 +911,12 @@ fn picture_in(bars: Option<D3D12_VIEWPORT>, size: [u32; 2]) -> abi::Extent {
     bars.map_or(abi::Extent::sized(size), |v| picture_extent(&v))
 }
 
+/// [`picture_extent`] as a corner and a size.
+pub(crate) fn picture_area(v: &D3D12_VIEWPORT) -> ([u32; 2], [u32; 2]) {
+    let e = picture_extent(v);
+    ([e.left, e.top], [e.width, e.height])
+}
+
 /// The back buffer's pixels a viewport covers (the pixels whose centres
 /// are inside it), as Streamline's extent.
 fn picture_extent(v: &D3D12_VIEWPORT) -> abi::Extent {

@@ -168,8 +168,12 @@ pub fn status() -> String {
 /// The calls while the mode is on. A change of what is asked for is given
 /// to the driver first.
 /// The mode asked for; at least on while Streamline generates frames,
-/// which needs Reflex.
+/// which needs Reflex, and off while XeSS does, which has Intel's own
+/// latency library beside it ([`crate::xefg`]).
 fn wanted_now() -> u8 {
+    if crate::xefg::live() {
+        return Mode::Off as u8;
+    }
     let wanted = WANTED.load(Relaxed);
     if wanted == Mode::Off as u8 && crate::slfg::live() && crate::dlssfg::asked_count() != 0 { Mode::On as u8 } else { wanted }
 }

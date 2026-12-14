@@ -146,15 +146,18 @@ pub fn advice_colour(advice: Advice) -> [u8; 3] {
 pub fn head(out: &mut Canvas, scratch: &mut Canvas, s: &Snapshot, lows: Option<[f32; 3]>, (x0, x1): (f32, f32)) {
     let mut x = x0;
     x += write(out, x, 38.0, 34.0, true, BRIGHT, &format!("{:.0}", s.fps)) + 6.0;
-    x += write(out, x, 44.0, 12.0, false, LABEL, "FPS");
     if s.generation.0 > 1 {
-        x += 10.0;
-        x += write(out, x, 42.0, 18.0, true, ORANGE, &format!("{:.0}", s.screen_fps)) + 4.0;
-        x += write(out, x, 44.0, 11.0, false, LABEL, "with FG");
+        // (Under each other: beside each other they ran the lows into the frame time.)
+        let unit = write(out, x, 28.0, 12.0, false, LABEL, "FPS");
+        let shown = write(out, x, 46.0, 14.0, true, ORANGE, &format!("{:.0}", s.screen_fps)) + 4.0;
+        x += unit.max(shown + write(out, x + shown, 46.5, 10.0, false, LABEL, "FG"));
+    } else {
+        x += write(out, x, 44.0, 12.0, false, LABEL, "FPS");
     }
-    x += 14.0;
+    let gap = if s.generation.0 > 1 { 9.0 } else { 14.0 };
+    x += gap;
     area(out, (x, 20.0, x + 4.0, 52.0), 2.0, 1.0, |_, down| gradient(down));
-    x += 14.0;
+    x += gap;
     let names = [label("panel.low_1", "1% low"), label("panel.low_01", "0.1% low")];
     let name_wide = names.iter().map(|n| write(scratch, 0.0, 24.0, 10.5, false, LABEL, n)).fold(0.0, f32::max);
     for (i, name) in names.iter().enumerate() {
@@ -368,16 +371,19 @@ mod tests {
     #[test]
     fn picture() {
         let Some(dir) = std::env::var_os("VICTYX_PANEL_PICTURES") else { return };
-        let (s, d) = example(1440);
-        let c = paint(&s, &d, 1440);
-        let mut out = format!("P6\n{} {}\n255\n", c.w, c.h).into_bytes();
-        for p in c.px.chunks_exact(4) {
-            let a = f32::from(p[3]) / 255.0;
-            for n in 0..3 {
-                out.push((f32::from(p[n]) + [70.0, 80.0, 90.0][n] * (1.0 - a)).round().min(255.0) as u8);
+        for (name, times) in [("detail", 0), ("detail-generated", 4)] {
+            let (mut s, d) = example(1440);
+            (s.fps, s.generation.0, s.screen_fps) = (144.3, times, 577.2);
+            let c = paint(&s, &d, 1440);
+            let mut out = format!("P6\n{} {}\n255\n", c.w, c.h).into_bytes();
+            for p in c.px.chunks_exact(4) {
+                let a = f32::from(p[3]) / 255.0;
+                for n in 0..3 {
+                    out.push((f32::from(p[n]) + [70.0, 80.0, 90.0][n] * (1.0 - a)).round().min(255.0) as u8);
+                }
             }
+            std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), out).expect("written");
         }
-        std::fs::write(std::path::Path::new(&dir).join("detail.ppm"), out).expect("written");
     }
 
     /// With `VICTYX_PANEL_PICTURES=<folder>`, run by itself (it sets the language for the whole

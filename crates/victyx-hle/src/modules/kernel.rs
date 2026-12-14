@@ -298,6 +298,7 @@ pub extern "C" fn exit(code: i32) -> ! {
     tracing::info!(code, from = %host::callers(), "title: exits");
     super::gameinput::shutdown();
     crate::playtime::checkpoint();
+    victyx_core::later::finish();
     host::exit(code)
 }
 
@@ -305,6 +306,7 @@ pub extern "C" fn exit(code: i32) -> ! {
 pub extern "C" fn abort() -> ! {
     tracing::error!(from = %host::callers(), "title: aborts");
     super::gameinput::shutdown();
+    victyx_core::later::finish();
     host::abort()
 }
 
@@ -313,12 +315,14 @@ pub extern "C" fn abort() -> ! {
 pub extern "C" fn terminate() -> ! {
     tracing::error!(from = %host::callers(), "title: calls terminate");
     super::gameinput::shutdown();
+    victyx_core::later::finish();
     host::abort()
 }
 
 /// See [`terminate`].
 pub extern "C" fn _invalid_parameter_noinfo_noreturn() -> ! {
     tracing::error!(from = %host::callers(), "title: passed an invalid parameter");
+    victyx_core::later::finish();
     host::abort()
 }
 
@@ -397,6 +401,7 @@ pub extern "system" fn TerminateProcess(process: *mut c_void, code: u32) -> i32 
         tracing::info!(code, from = %host::callers(), "title: terminates the process");
         crate::playtime::checkpoint();
         super::gameinput::shutdown();
+        victyx_core::later::finish();
     }
     host::terminate_process(process, code)
 }

@@ -11,7 +11,7 @@ game's developer or publisher.
 **[Download](https://github.com/advantyx/VIctyx/releases)** · [Install and play](VICTYX.md) ·
 [Troubleshooting](docs/troubleshooting-and-crashes.md) · [FAQ](docs/faq.md)
 
-This is beta 0.1. It has been tested on one PC: Radeon RX 7900 XTX, Ryzen 7 9800X3D, 32 GB of RAM, Windows 10. NVIDIA
+This is beta 0.2. It has been tested on one PC: Radeon RX 7900 XTX, Ryzen 7 9800X3D, 32 GB of RAM, Windows 10. NVIDIA
 and Intel cards, smaller cards and Linux have not been tried with it yet, so reports from other PCs are very welcome.
 
 <p align="center">
@@ -22,8 +22,8 @@ and Intel cards, smaller cards and Linux have not been tried with it yet, so rep
 ## What it has
 
 - **Launcher:** reads your PC's parts and marks the preset that fits. All settings are in one place, with a benchmark, a
-  bug report button, and one-click installs for NVIDIA DLSS and truekeys (full keyboard and mouse controls). AMD FSR is
-  included.
+  bug report button, and one-click installs for AMD FSR, NVIDIA DLSS, Intel XeSS frame generation and
+  truekeys (full keyboard and mouse controls). It can also update VIctyx, and go back to the stable version.
 - **In the game:** F9 shows frame times and whether the GPU or the CPU is the bottleneck. F10 opens the settings menu,
   for mouse, keyboard or controller.
 - **Engine work for Radeon:** fewer pipeline changes, native 16-bit math and fixes for lost graphics devices. The

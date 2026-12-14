@@ -454,6 +454,8 @@ pub(crate) fn relaunch(args: Vec<std::ffi::OsString>) {
 /// [`relaunch`], with `vars` set in the new run.
 pub(crate) fn relaunch_with(args: Vec<std::ffi::OsString>, vars: &[(&str, &str)]) {
     use windows_sys::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
+    // (The new process writes to the same log.)
+    victyx_core::later::finish();
     let mut me: HANDLE = std::ptr::null_mut();
     // SAFETY: an inheritable duplicate of our own process handle.
     let duplicated = unsafe {
@@ -549,6 +551,7 @@ fn end() {
     super::gameinput::shutdown();
     // Compiled host pipelines kept for the next run.
     victyx_gpu::pipeline::save_pipeline_cache();
+    victyx_core::later::finish();
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe { TerminateProcess(GetCurrentProcess(), 0) };
 }

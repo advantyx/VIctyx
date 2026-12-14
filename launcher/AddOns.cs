@@ -1,5 +1,5 @@
-// VIctyx launcher: the Add-ons tab. What cannot come with VIctyx (NVIDIA's DLSS files, truekeys) or may be
-// missing (AMD's FSR files) is fetched from its maker on a click, checked and put in its place.
+// VIctyx launcher: the Add-ons tab. AMD's FSR files, NVIDIA's DLSS files, Intel's XeSS files and truekeys do not
+// come with VIctyx: each is fetched from its maker on a click, checked and put in its place.
 //
 // Every file is one fixed version, its size and SHA-256 written here: a file that differs is thrown away.
 
@@ -50,6 +50,8 @@ namespace VIctyx
         const string AmdFiles = "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin/";
         const string NvidiaFiles = "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/";
 
+        const string IntelFiles = "https://raw.githubusercontent.com/intel/xess/v3.0.2/bin/";
+
         // (A new version: its tag in the address, and each file's size and SHA-256.)
         readonly AddOn[] addOns =
         {
@@ -72,6 +74,16 @@ namespace VIctyx
                     new AddOnFile(AmdFiles + "amd_fidelityfx_loader_dx12.dll", 39184, "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb"),
                     new AddOnFile(AmdFiles + "amd_fidelityfx_framegeneration_dx12.dll", 29679376, "e6843252f58b0341a0d80f6a20bc0d840643ee95bc48c22cac08745344577bb6"),
                     new AddOnFile(AmdFiles + "amd_fidelityfx_upscaler_dx12.dll", 57664272, "aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace"),
+                },
+            },
+            new AddOn
+            {
+                Key = "xess", Title = "Intel XeSS frame generation", Text = "Another way to generate frames, on any card: 2x, or up to 4x on Intel Arc. Pick it in the game: F10, Frames, Frame generator. Version 3.0.2, from Intel's GitHub page.",
+                Licence = "Installing means you accept Intel's license.", LicenceUrl = "https://github.com/intel/xess/blob/v3.0.2/LICENSE.txt",
+                Files = new[]
+                {
+                    new AddOnFile(IntelFiles + "libxess_fg.dll", 22957432, "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27"),
+                    new AddOnFile(IntelFiles + "libxell.dll", 415368, "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7"),
                 },
             },
             new AddOn
@@ -104,6 +116,21 @@ namespace VIctyx
             }
         }
 
+        // Before a start that would scale up with nothing to do it: offers the files, once for an automatic choice.
+        // False where the start waits (for the player's answer or the download).
+        bool UpscalerThere()
+        {
+            int up = picks["Upscaler"].SelectedIndex;
+            if (up == 1 || up == 2 && FsrDir() != "" || up == 3 && DlssDir() != "" || up == 0 && (FsrDir() != "" || DlssDir() != "" || upscalerAsked)) return true;
+            var a = addOns.First(x => x.Key == (up == 3 || up == 0 && Nvidia() ? "dlss" : "fsr"));
+            var say = a.Title + " is not installed. It renders the game smaller and scales it up, which makes it much faster.\n\nDownload it now, " + (a.Size + 500000) / 1000000 + " MB from its maker? " + a.Licence + " It can be read under Add-ons.\n\nNo starts the game without it.";
+            var answer = MessageBox.Show(window, say, "VIctyx", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            if (answer == MessageBoxResult.No) { upscalerAsked = true; return true; }
+            if (answer == MessageBoxResult.Yes) { tabs["Add-ons"].IsChecked = true; AddOnPressed(a); }
+            return false;
+        }
+        bool upscalerAsked;
+
         string AddOnDir(AddOn a) { return System.IO.Path.Combine(binDir, a.Key); }
 
         // DLSS's files: bin\dlss.
@@ -116,7 +143,7 @@ namespace VIctyx
         bool Installed(AddOn a)
         {
             if (a.Key == "truekeys") return TrueKeysIn(GameDir());
-            var d = a.Key == "fsr" ? FsrDir() : DlssDir();
+            var d = a.Key == "fsr" ? FsrDir() : a.Key == "dlss" ? DlssDir() : AddOnDir(a);
             return d != "" && a.Files.All(f => File.Exists(System.IO.Path.Combine(d, f.Name)));
         }
 

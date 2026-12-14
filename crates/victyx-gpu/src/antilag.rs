@@ -171,9 +171,12 @@ fn wanted() -> bool {
 ///   (`generated_each() != 0`);
 /// - Streamline's DLSS-G: it owns the frame generation and a count is asked
 ///   for (`slfg::live() && dlssfg::asked_count() != 0`), since that backend
-///   generates at each present without a count of ours.
+///   generates at each present without a count of ours;
+/// - XeSS's: its swap chain is in ([`crate::xefg`]), with Intel's own latency
+///   library beside it.
 fn fg_enabled() -> bool {
     crate::dlssfg::generated_each() != 0
+        || crate::xefg::live()
         || (crate::slfg::live() && crate::dlssfg::asked_count() != 0)
 }
 

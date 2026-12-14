@@ -73,7 +73,7 @@ pub fn init() {
         .with(
             tracing_subscriber::fmt::layer()
                 .with_target(true)
-                .with_writer(std::io::stderr),
+                .with_writer(|| crate::later::Log),
         )
         .try_init();
 }

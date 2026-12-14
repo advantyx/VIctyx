@@ -19,7 +19,7 @@ VIctyx is built on.
 1. Run `VIctyx-Setup` and choose a folder, or unpack the zip. Anywhere will do except the game folder and Program Files.
 2. Start `VIctyx.exe`. Under **Main**, choose the folder that holds `game_scarlett_master.exe`.
 3. Take the preset marked **For this PC**. On an NVIDIA RTX card, also install **NVIDIA DLSS** under **Add-ons** if you
-   want it. AMD's FSR comes with VIctyx.
+   want it. The launcher offers AMD's FSR or NVIDIA's DLSS when you first press Launch.
 4. Press **Launch** and wait at the title screen. Every shader is prepared once, with the count and the time left on
    screen, and the game takes no input until it is done. It can take well over 15 minutes on a slower CPU.
 5. Press **Enter**, or **A** on a pad.

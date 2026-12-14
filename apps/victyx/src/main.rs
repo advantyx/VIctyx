@@ -485,6 +485,7 @@ fn main() -> Result<()> {
                 card_budget,
                 &title_args,
             );
+            victyx_core::later::finish();
             if let Some(marker) = &marker {
                 marker.clear();
             }

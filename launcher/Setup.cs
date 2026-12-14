@@ -5,6 +5,9 @@
 // Administrator rights. `bin\files.txt` lists what a release brought, with each file's SHA-256: an update and a
 // removal take away those files and no others (a player's controls.ini, add-ons and saves stay).
 //
+// The launcher's Updates tab starts a copy of itself with --update <zip>: the same installing, from that archive.
+//   --update <zip> --folder <folder>  --name <version>  --after <process id to wait for>
+//
 // Command line (for checks): --folder <folder>  --quiet 1 (no window)  --said <file> (the answer)
 //                            --shortcuts 0 (neither shortcuts nor the line in Windows' list)
 //                            --picture <png> --show <ready|working|done> (draws the window)
@@ -16,6 +19,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -24,6 +28,7 @@ using System.Windows.Controls;
 using System.Windows.Markup;
 using System.Windows.Shapes;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 using IOPath = System.IO.Path;
 
 namespace VIctyx
@@ -37,7 +42,7 @@ namespace VIctyx
         const string AppKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\VIctyx";
 
         readonly Dictionary<string, string> opts = new Dictionary<string, string>();
-        readonly bool removing;
+        readonly bool removing, updating;
         Window window;
         bool busy, finished;
         string installed = "";
@@ -45,7 +50,7 @@ namespace VIctyx
         // Whether this start is a setup's and not the launcher's.
         public static bool Asked(string[] args)
         {
-            return args.Contains("--uninstall")
+            return args.Contains("--uninstall") || args.Contains("--update")
                 || Assembly.GetExecutingAssembly().GetManifestResourceNames().Contains(Payload);
         }
 
@@ -54,6 +59,7 @@ namespace VIctyx
             for (int i = 0; i + 1 < args.Length; i += 2)
                 if (args[i].StartsWith("--")) opts[args[i].Substring(2)] = args[i + 1];
             removing = opts.ContainsKey("uninstall");
+            updating = opts.ContainsKey("update");
         }
 
         string Opt(string key) { string v; return opts.TryGetValue(key, out v) ? v : ""; }
@@ -161,7 +167,8 @@ namespace VIctyx
         }
 
         // Takes away what the list of the release there names; files it does not name stay.
-        static void TakeAway(string root)
+        // (A release that came with AMD's FSR files is followed by ones that do not: they stay, as the add-on they are now.)
+        static void TakeAway(string root, bool updating)
         {
             var list = IOPath.Combine(root, ListFile);
             if (!File.Exists(list))
@@ -174,6 +181,7 @@ namespace VIctyx
             var dirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var name in Listed(File.ReadAllText(list)).Keys)
             {
+                if (updating && name.StartsWith(@"bin\fsr\", StringComparison.OrdinalIgnoreCase)) continue;
                 var path = Below(root, name);
                 Delete(path);
                 for (var up = IOPath.GetDirectoryName(path); up != null && up.Length > root.Length; up = IOPath.GetDirectoryName(up)) dirs.Add(up);
@@ -182,11 +190,50 @@ namespace VIctyx
             DeleteEmpty(dirs);
         }
 
+        // The stable release in `root` as an archive like the one it came in, for the way back from an experimental build.
+        // Nothing is kept where one of its files is not as it came: it could not be installed again.
+        static void Keep(string root)
+        {
+            var card = ReleaseCard.In(root);
+            var list = IOPath.Combine(root, ListFile);
+            if (card == null || card.Experimental || !File.Exists(list)) return;
+            var to = IOPath.Combine(root, @"bin\kept\stable.zip");
+            Directory.CreateDirectory(IOPath.GetDirectoryName(to));
+            Delete(to);
+            try
+            {
+                using (var file = File.Create(to + ".part"))
+                using (var zip = new ZipArchive(file, ZipArchiveMode.Create))
+                {
+                    foreach (var f in Listed(File.ReadAllText(list)))
+                    {
+                        var path = Below(root, f.Key);
+                        using (var sha = SHA256.Create())
+                        using (var from = File.OpenRead(path))
+                            if (string.Concat(sha.ComputeHash(from).Select(b => b.ToString("x2"))) != f.Value) throw new InvalidDataException();
+                        zip.CreateEntryFromFile(path, "VIctyx/" + f.Key.Replace('\\', '/'), CompressionLevel.Fastest);
+                    }
+                    zip.CreateEntryFromFile(list, "VIctyx/" + ListFile.Replace('\\', '/'));
+                }
+                File.Move(to + ".part", to);
+            }
+            catch (Exception) { try { Delete(to + ".part"); } catch (Exception) { } }
+        }
+
+        // The launcher that asked for this update closes first.
+        void Await()
+        {
+            int id;
+            if (!int.TryParse(Opt("after"), out id)) return;
+            try { using (var p = Process.GetProcessById(id)) p.WaitForExit(30000); } catch (ArgumentException) { }
+        }
+
         void Install(string chosen, bool desktop, Action<double> progress)
         {
+            if (updating) Await();
             var root = Place(chosen);
             NothingRuns(root);
-            using (var zip = new ZipArchive(Assembly.GetExecutingAssembly().GetManifestResourceStream(Payload), ZipArchiveMode.Read))
+            using (var zip = new ZipArchive(updating ? File.OpenRead(Opt("update")) : Assembly.GetExecutingAssembly().GetManifestResourceStream(Payload), ZipArchiveMode.Read))
             {
                 long size = zip.Entries.Sum(e => e.Length), had = 0;
                 if (new DriveInfo(IOPath.GetPathRoot(root)).AvailableFreeSpace < size + (200L << 20)) throw new SetupTrouble("That drive is too full.");
@@ -227,7 +274,9 @@ namespace VIctyx
                     if (listed.Count == 0 || listed.Any(f => !got.ContainsKey(f.Key) || got[f.Key] != f.Value)) throw new SetupTrouble("This setup file is damaged. Download it again.");
                     NothingRuns(root);
                     NothingHeld(root);
-                    TakeAway(root);
+                    var coming = ReleaseCard.In(part);
+                    if (coming != null && coming.Experimental) Keep(root);
+                    TakeAway(root, true);
                     // (The list goes last: with it in place everything it names is.)
                     foreach (var name in got.Keys.OrderBy(n => n.Equals(ListFile, StringComparison.OrdinalIgnoreCase)))
                     {
@@ -236,12 +285,16 @@ namespace VIctyx
                         Delete(to);
                         File.Move(IOPath.Combine(part, name), to);
                     }
+                    var kept = IOPath.Combine(root, @"bin\kept");
+                    if (!(coming != null && coming.Experimental) && Directory.Exists(kept)) Directory.Delete(kept, true);
                 }
                 finally
                 {
                     try { if (Directory.Exists(part)) Directory.Delete(part, true); DeleteEmpty(new[] { root }); } catch (Exception) { }
                 }
-                if (Opt("shortcuts") != "0") Register(root, size, desktop);
+                // (An update changes no shortcuts, and a copy from the zip has no line in Windows' list.)
+                if (updating) { if (Known().Equals(root, StringComparison.OrdinalIgnoreCase)) using (var k = Registry.CurrentUser.CreateSubKey(AppKey)) k.SetValue("DisplayVersion", (ReleaseCard.In(root) ?? new ReleaseCard { Name = Opt("name") }).Name); }
+                else if (Opt("shortcuts") != "0") Register(root, size, desktop);
                 installed = root;
                 progress(1);
             }
@@ -253,9 +306,9 @@ namespace VIctyx
             if (!File.Exists(IOPath.Combine(root, ListFile))) throw new SetupTrouble("No installed VIctyx was found in that folder.");
             NothingRuns(root);
             NothingHeld(root);
-            TakeAway(root);
+            TakeAway(root, false);
             // The add-ons the launcher fetched. (truekeys' files in the game folder are not touched.)
-            foreach (var name in new[] { "dlss", "fsr", "truekeys" })
+            foreach (var name in new[] { "dlss", "fsr", "xess", "truekeys", "kept" })
             {
                 var d = IOPath.Combine(root, "bin", name);
                 if (Directory.Exists(d)) Directory.Delete(d, true);
@@ -358,14 +411,33 @@ namespace VIctyx
         }
 
         // Where it was installed before, else the drive with the most room: the prepared shaders beside the
-        // program grow to tens of GB.
+        // program grow to tens of GB. A hard drive only where no other drive has 60 GB free: the game waits for
+        // what is written beside the program.
         static string Suggested()
         {
             var known = Known();
             if (known != "" && IsOurs(known)) return known;
             var best = DriveInfo.GetDrives().Where(d => { try { return d.DriveType == DriveType.Fixed && d.IsReady && d.DriveFormat == "NTFS"; } catch (Exception) { return false; } })
-                .OrderByDescending(d => d.AvailableFreeSpace).FirstOrDefault();
+                .OrderBy(d => HardDrive(d.Name) || d.AvailableFreeSpace < (60L << 30)).ThenBy(d => HardDrive(d.Name)).ThenByDescending(d => d.AvailableFreeSpace).FirstOrDefault();
             return (best != null ? best.RootDirectory.FullName : @"C:\") + @"Games\VIctyx";
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern SafeFileHandle CreateFile(string name, uint access, uint share, IntPtr security, uint how, uint flags, IntPtr like);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool DeviceIoControl(SafeFileHandle device, uint code, int[] ask, int askSize, int[] answer, int answerSize, out int got, IntPtr overlapped);
+
+        // Whether a drive (D:\) is a spinning disk, as Windows tells it; false where it does not.
+        static bool HardDrive(string drive)
+        {
+            using (var volume = CreateFile(@"\\.\" + drive.TrimEnd('\\'), 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero))
+            {
+                if (volume.IsInvalid) return false;
+                // IOCTL_STORAGE_QUERY_PROPERTY for StorageDeviceSeekPenaltyProperty: its answer is a version, a size and the flag.
+                var answer = new int[3];
+                int got;
+                return DeviceIoControl(volume, 0x2D1400, new[] { 7, 0, 0 }, 12, answer, 12, out got, IntPtr.Zero) && got >= 9 && (answer[2] & 0xFF) != 0;
+            }
         }
 
         void Build()
@@ -395,6 +467,13 @@ namespace VIctyx
                 Find<Button>("GoButton").Content = "Remove";
                 Find<Button>("OtherButton").Content = "Cancel";
                 Find<Button>("OtherButton").Visibility = Visibility.Visible;
+                return;
+            }
+            if (updating)
+            {
+                window.Title = "Update VIctyx";
+                Find<TextBox>("Folder").Text = Opt("folder");
+                window.ContentRendered += delegate { Go(); };
                 return;
             }
             var box = Find<TextBox>("Folder");
@@ -429,7 +508,7 @@ namespace VIctyx
             Find<Button>("GoButton").Content = update ? "Update" : "Install";
             Find<Button>("GoButton").IsEnabled = wrong == "";
             Find<TextBlock>("Note").Text = wrong;
-            Find<TextBlock>("Room").Text = wrong != "" ? "" : "Goes in " + root + ". Saves and prepared shaders go beside it and can grow to tens of GB (" + free + " GB free).";
+            Find<TextBlock>("Room").Text = wrong != "" ? "" : "Goes in " + root + ". Saves and prepared shaders go beside it and can grow to tens of GB (" + free + " GB free)." + (HardDrive(IOPath.GetPathRoot(root)) ? " This is a hard drive: the game can freeze while it loads. An SSD is better." : "");
         }
 
         void Go()
@@ -468,7 +547,7 @@ namespace VIctyx
 
         void Working()
         {
-            Say(removing ? "Removing VIctyx" : "Installing VIctyx " + Version, "This takes a few seconds.");
+            Say(removing ? "Removing VIctyx" : updating ? "Updating to VIctyx " + Opt("name") : "Installing VIctyx " + Version, "This takes a few seconds.");
             Find<TextBlock>("Note").Text = "";
             Find<StackPanel>("Choices").Visibility = Visibility.Collapsed;
             Find<Grid>("Track").Visibility = removing ? Visibility.Collapsed : Visibility.Visible;
@@ -484,13 +563,14 @@ namespace VIctyx
             Find<Grid>("Track").Visibility = Visibility.Collapsed;
             if (said != "")
             {
-                if (!removing) { Find<StackPanel>("Choices").Visibility = Visibility.Visible; Look(); }
-                Say(removing ? "VIctyx was not removed" : "VIctyx was not installed", "");
+                if (!removing && !updating) { Find<StackPanel>("Choices").Visibility = Visibility.Visible; Look(); }
+                Say(removing ? "VIctyx was not removed" : updating ? "VIctyx was not updated" : "VIctyx was not installed", "");
                 Find<TextBlock>("Note").Text = said;
                 Find<Button>("GoButton").Content = "Try again";
                 return;
             }
             finished = true;
+            if (updating) { Go(); return; }
             if (removing)
             {
                 Say("VIctyx is removed", "Your data folder was not touched.");

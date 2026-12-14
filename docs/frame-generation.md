@@ -1,6 +1,6 @@
 # Frame generation
 
-Tick **Frame generation** under **Main** in the launcher for 2x. It works on any card with AMD's FSR, which comes with VIctyx. This page says what else each card can do, and how to add OptiScaler and MFG Unlocker for 2x to 6x on RTX 20 and 30 cards.
+Tick **Frame generation** under **Main** in the launcher for 2x. It works on any card with AMD's FSR (one click under **Add-ons**). This page says what else each card can do, and how to add OptiScaler and MFG Unlocker for 2x to 6x on RTX 20 and 30 cards.
 
 With VIctyx, only a Radeon RX 7900 XTX has been tested. Everything here about NVIDIA and Intel cards comes from the code and from players of the engine VIctyx is built on.
 
@@ -10,10 +10,12 @@ With VIctyx, only a Radeon RX 7900 XTX has been tested. Everything here about NV
 |---|---|---|
 | RTX 50 | DLSS | 2x to 6x |
 | RTX 40 | DLSS | 2x; 3x to 6x with **MFG Unlocker** on (F10 → **Frames** → *Compatibility mods*; built in, needs DLSS-G 310.1 or newer) |
-| RTX 20/30, GTX | FSR or MVFG | FSR 2x; MVFG up to 6x |
-| AMD, Intel | FSR or MVFG | FSR 2x; MVFG up to 6x |
+| RTX 20/30, GTX | FSR, XeSS or MVFG | FSR and XeSS 2x; MVFG up to 6x |
+| AMD | FSR, XeSS or MVFG | FSR and XeSS 2x; MVFG up to 6x |
+| Intel Arc | XeSS, FSR or MVFG | XeSS 2x to 4x; FSR 2x; MVFG up to 6x |
 
 - **DLSS** needs the **NVIDIA DLSS** add-on (launcher, **Add-ons**) and an RTX 40 or newer card. On RTX 20 and 30 cards NVIDIA's frame generation does not start; with no generator chosen, VIctyx uses FSR there.
+- **XeSS** needs the **Intel XeSS** add-on (launcher, **Add-ons**). It runs on any DirectX 12 card that can run the game. Intel's library limits every card but its own to 2x. It brings Intel's low latency mode with it, so Reflex and Anti-Lag 2 switch off while it runs. It cannot be combined with Windows' 16-bit HDR.
 - **Which generator:** F10 → **Frames** → **Frame generator**.
 - **More than 2x:** the launcher always sets 2x or off, so the multiplier in F10 is fixed when you start from it. Put the one you want in the launcher under **Advanced** → **Extra settings**, for example `VICTYX_FRAME_GENERATION=4x`.
 - Generated frames do not lower input delay: 5x on a card that renders 20 frames a second still answers like 20.
@@ -91,4 +93,4 @@ Delete from `bin\`: `dxgi.dll`, `winmm.dll`, `OptiScaler.ini`, `libxess_fg.dll`,
 
 ## 4. AMD and Intel
 
-FSR frame generation (2x) and MVFG (up to 6x) are built in. The OptiScaler method above starts from DLSS inputs, which VIctyx has only on NVIDIA cards, so it does not work on AMD or Intel.
+FSR frame generation (2x) and MVFG (up to 6x) are built in, and XeSS is an add-on (section 1). The OptiScaler method above starts from DLSS inputs, which VIctyx has only on NVIDIA cards, so it does not work on AMD or Intel.

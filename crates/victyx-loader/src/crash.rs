@@ -57,6 +57,7 @@ pub fn log_crashes_to(file: std::path::PathBuf) {
             }
             // Preserve the crash report even when stderr is full or closed.
             append_to_log(&report);
+            victyx_core::later::settle();
             stderr.push('\n');
             write_stderr_best_effort(&stderr);
         }));
@@ -76,6 +77,7 @@ fn write_stderr_best_effort(text: &str) {
 pub fn log_crash(text: &str) {
     let text = format!("{text}\r\n{}", title_output());
     append_to_log(&text);
+    victyx_core::later::settle();
     write_stderr_best_effort(&text);
 }
 
@@ -509,6 +511,7 @@ fn stacks_at_kill() -> bool {
 /// # Safety
 /// `info` comes from the system, for an exception being dispatched.
 pub unsafe fn report_unhandled(info: *const EXCEPTION_POINTERS) {
+    victyx_core::later::finish();
     // SAFETY: forwarded from the caller.
     unsafe { report("unhandled exception", info, true) };
     // SAFETY: as above.

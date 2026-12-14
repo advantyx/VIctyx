@@ -740,6 +740,7 @@
         "status.fg_mvfg_active": "MVFG gera {0} para cada quadro ({1}x).",
         "status.fg_needs_upscaler": "Precisa do upscaler da camada (DLSS, FSR ou DittoSR) ativado.",
         "status.fg_next_present": "{0}: será aplicado na próxima apresentação do jogo.",
+        "status.fg_xess_active": "XeSS gera {0} para cada quadro ({1}x).",
         "status.fsr_answers": "FSR responde.",
         "status.fsr_version_answers": "FSR {0} responde.",
         "status.not_readied": "não preparado",

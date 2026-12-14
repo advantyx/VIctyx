@@ -192,6 +192,25 @@ unsafe extern "C" fn audio_output_mode(regs: *mut victyx_loader::callhook::Regs)
     }
 }
 
+/// `VICTYX_FULL_TURNS` (off unless asked, until its picture is judged): takes out the title's limit
+/// on the camera's turn between two frames, so that the motion vectors of a fast turn have their
+/// true length (`victyx_game::hooks::Hooks::turn_limit`). Call before the title runs.
+pub fn full_turns(blake3_hex: &str, base: usize) {
+    if !victyx_core::switch::on("VICTYX_FULL_TURNS") {
+        return;
+    }
+    let Some(l) = victyx_game::hooks::hooks(blake3_hex).and_then(|h| h.turn_limit) else {
+        tracing::warn!("hook: none for this build (turn limit): the motion vectors of fast turns stay short");
+        return;
+    };
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title code
+    // runs yet; `patch` checks the bytes before it changes them.
+    match unsafe { victyx_loader::patch(base + l.rva, l.old, l.new) } {
+        Ok(()) => tracing::info!("hook: motion vectors follow the camera through fast turns (VICTYX_FULL_TURNS)"),
+        Err(e) => tracing::warn!("hook: the turn limit at title+{:#x} not patched: {e}", l.rva),
+    }
+}
+
 /// Points the early return of the title's audio mix, taken when it has no
 /// output stream, at the function's own exit that gives the stream
 /// manager's lock back, and says when the title runs without an output

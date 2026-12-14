@@ -593,6 +593,7 @@ pub(super) fn restart() -> bool {
             println!("settings       menu: restarting");
             crate::playtime::checkpoint();
             crate::modules::gameinput::shutdown();
+            victyx_core::later::finish();
             std::process::exit(0);
         }
         Err(e) => {

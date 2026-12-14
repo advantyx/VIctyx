@@ -11,6 +11,7 @@
 //                            --install <add-on>, --remove <add-on>  (as its button would; with --said <file> for
 //                             the answer and --source <address> to take the files from there)
 //                            --icon <ico>     (writes the icon; build.ps1 uses it)
+//                            --newer <file>   (writes what the Updates tab would offer; with --releases <json> for GitHub's answer)
 //                            --uninstall 1    (removes this copy: Setup.cs, with options of its own)
 
 using System;
@@ -353,6 +354,15 @@ namespace VIctyx
             page = own;
         }
 
+        // A dot on a tab, and what it is for; "" takes it away.
+        void Badge(string title, string why)
+        {
+            var tab = tabs[title];
+            tab.Tag = why == "" ? null : "new";
+            tab.ToolTip = why == "" ? null : why;
+            System.Windows.Automation.AutomationProperties.SetName(tab, why == "" ? title : title + ": " + why);
+        }
+
         // (No title: a card alone.)
         StackPanel Section(string title)
         {
@@ -566,8 +576,8 @@ namespace VIctyx
                 var cb = new CheckBox { Style = (Style)window.FindResource("Switch") };
                 Grid.SetColumn(cb, 2);
                 g.Children.Add(cb);
-                cb.Checked += delegate { Changed(); };
-                cb.Unchecked += delegate { Changed(); };
+                cb.Checked += delegate { Changed(key); };
+                cb.Unchecked += delegate { Changed(key); };
                 checks[key] = cb;
                 rows[key] = g;
             }
@@ -580,7 +590,7 @@ namespace VIctyx
             var c = new ComboBox { Style = (Style)window.FindResource("Pick"), Width = Math.Max(width, 170) };
             foreach (var i in items) c.Items.Add(i);
             c.SelectedIndex = 0;
-            c.SelectionChanged += delegate { Changed(); };
+            c.SelectionChanged += delegate { Changed(key); };
             picks[key] = c;
             return c;
         }
@@ -732,6 +742,7 @@ namespace VIctyx
             }
 
             AddOnsPage();
+            UpdatesPage();
 
             Page("Files");
             sec = Section(null);
@@ -749,9 +760,17 @@ namespace VIctyx
             sens.Text = "0"; stream.Text = "0"; card.Text = "0";
         }
 
-        void Changed()
+        // (The updates' choices are no part of a preset.)
+        void Changed(string key = null)
         {
             if (loading) return;
+            if (key == "Versions" || key == "AutoUpdate" || key == "CheckUpdates")
+            {
+                if (key == "Versions") { found = null; updateText = ""; }
+                Update();
+                if (key == "Versions" && (On("CheckUpdates") || On("AutoUpdate"))) Check(false);
+                return;
+            }
             presetButtons["Custom"].IsChecked = true;
             Update();
         }
@@ -918,6 +937,7 @@ namespace VIctyx
             Dim("Sens", On("KBM") && !trueKeys);
             Dim("InvertY", On("KBM") && !trueKeys);
             AddOnsShow();
+            UpdatesShow();
             Dim("AntiLag", !On("Fg"));
 
             problem = "";
@@ -926,6 +946,7 @@ namespace VIctyx
             if (gameDir == "") problem = "Choose your game folder first (Game folder, at the top).";
             else if (!File.Exists(System.IO.Path.Combine(gameDir, "game_scarlett_master.exe"))) problem = "No game_scarlett_master.exe in " + gameDir + ".";
             else if (addOns.Any(a => a.Busy)) problem = "Wait for the add-on to finish.";
+            else if (updating.Busy) problem = "Wait for the update, or cancel it under Updates.";
             if (victyx == "") problem = "victyx-engine.exe is missing: it belongs in the bin folder next to this launcher.";
             var saves = savesBox.Text.Trim().TrimEnd('\\');
             if (saves != "" && !Directory.Exists(System.IO.Path.Combine(saves, "saves"))) notes.Add("No saves in " + saves + ".");
@@ -968,7 +989,7 @@ namespace VIctyx
             st["Stream"] = (int)Number(stream, 65536, true);
             st["Card"] = (int)Number(card, 65536, true);
             st["More"] = more.Text; st["Game"] = GameDir(); st["Saves"] = savesBox.Text.Trim(); st["Data"] = dataBox.Text.Trim();
-            st["Preset"] = CurrentPreset();
+            st["Preset"] = CurrentPreset(); st["UpscalerAsked"] = upscalerAsked;
             foreach (var kv in picks) st[kv.Key] = kv.Value.SelectedIndex;
             foreach (var kv in checks) st[kv.Key] = kv.Value.IsChecked == true;
             var dir = System.IO.Path.GetDirectoryName(stateFile);
@@ -1008,6 +1029,7 @@ namespace VIctyx
             if (str("Game") != null) gameBox.Text = str("Game");
             if (str("Saves") != null) savesBox.Text = str("Saves");
             if (str("Data") != null) dataBox.Text = str("Data");
+            upscalerAsked = str("UpscalerAsked") == "True";
             var preset = str("Preset");
             return preset != null && presetButtons.ContainsKey(preset) ? preset : "Custom";
         }
@@ -1632,6 +1654,13 @@ namespace VIctyx
             if (opts.ContainsKey("open")) foreach (var g in opts["open"].Split(';')) if (groups.ContainsKey(g)) groups[g]();
             // (--put "<key>=<value>": a row of the F10 groups set, as a pick would.)
             if (opts.ContainsKey("put")) { var kv = opts["put"].Split('='); File.WriteAllText(GameSettingsFile(), GameSettingPut(File.ReadAllText(GameSettingsFile()), kv[0], kv[1]), new UTF8Encoding(false)); return 0; }
+            if (opts.ContainsKey("newer"))
+            {
+                var all = Releases(ReadReleases());
+                var tag = own != null ? own.Tag : "";
+                File.WriteAllLines(opts["newer"], new[] { false, true }.Select(p => (p ? "experimental: " : "stable: ") + (Newer(all, tag, p) ?? new OnPage { Name = "none" }).Name));
+                return 0;
+            }
             if (opts.ContainsKey("report")) { WriteReport(opts["report"]); return 0; }
             if (opts.ContainsKey("install") || opts.ContainsKey("remove"))
             {
@@ -1710,12 +1739,13 @@ namespace VIctyx
                 Directory.CreateDirectory(d);
                 Process.Start("explorer.exe", Quote(d));
             };
-            Find<Button>("GoButton").Click += delegate { Launch(); };
+            Find<Button>("GoButton").Click += delegate { if (UpscalerThere()) Launch(); };
             Find<Button>("BenchButton").Click += delegate { Launch(true); };
             Find<Button>("TuneButton").Click += delegate { Launch(true, true); };
             Find<Button>("DeepButton").Click += delegate { DeepStart(); };
             BenchmarkTip();
             window.Closing += delegate { try { if (started == null) SaveState(); } catch { } };
+            window.ContentRendered += delegate { UpdatesBegin(); };
             if (opts.ContainsKey("go")) window.ContentRendered += delegate { if (problem == "") Launch(); };
             return app.Run(window);
         }

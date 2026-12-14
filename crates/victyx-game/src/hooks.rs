@@ -1425,6 +1425,10 @@ pub struct Hooks {
     pub audio_mix_unlock: Option<AudioMixUnlock>,
     pub spatial_audio_init: Option<SpatialAudioInit>,
     pub first_person: Option<FirstPerson>,
+    /// The jump (`ja rel32`) to where the title turns the last frame's camera towards this one,
+    /// when the turn between them is above about 330 degrees a second. Its motion vectors are made
+    /// from that last camera, so those of a fast turn are far too short.
+    pub turn_limit: Option<Load>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
     /// the transient pool's allocator for it: the deferred uploads
@@ -1450,6 +1454,7 @@ const HOOKS: &[Hooks] = &[Hooks {
         },
         default_compare: 0x10_A330,
     }),
+    turn_limit: Some(Load { rva: 0x87_52D4, old: &[0x0F, 0x87, 0x26, 0x03, 0, 0], new: &[0x90; 6] }),
     constant_alignments: &[0x4D9_F530, 0x4EE_CCD0, 0x3_78DD, 0x4_C11D, 0x248_D6ED, 0x248_D79D],
     pieces: Some(Pieces {
         create: Function {
@@ -2374,6 +2379,16 @@ mod tests {
             .and_then(|h| h.audio_mix_unlock)
             .expect("the build's entry");
         assert_eq!(p.patched(), Some([0x0F, 0x84, 0x32, 0x05, 0x00, 0x00]));
+    }
+
+    /// A `ja rel32` made nops of its length: the way of a slow turn, and nothing else moved.
+    #[test]
+    fn the_turn_limit_is_one_jump_taken_out() {
+        for l in HOOKS.iter().filter_map(|h| h.turn_limit) {
+            assert_eq!((l.old.len(), l.new.len()), (6, 6));
+            assert_eq!(l.old[..2], [0x0F, 0x87]);
+            assert!(l.new.iter().all(|&b| b == 0x90));
+        }
     }
 
     #[test]

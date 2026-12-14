@@ -236,7 +236,9 @@ mod tests {
         let mut with = more();
         with.compiling = Some((8, 120));
         with.auto_size = Some("balanced");
-        let c = paint(&shot(), &with, 1440);
+        let generated = Snapshot { fps: 144.0, generation: (4, false), screen_fps: 576.0, ..shot() };
+        for (name, s) in [("card", shot()), ("card-generated", generated)] {
+        let c = paint(&s, &with, 1440);
         let mut px = vec![[70u8, 80, 90]; (c.w * c.h) as usize];
         for (d, p) in px.iter_mut().zip(c.px.chunks_exact(4)) {
             // (Premultiplied over the grey.)
@@ -247,6 +249,7 @@ mod tests {
         }
         let mut out = format!("P6 {} {} 255\n", c.w, c.h).into_bytes();
         out.extend(px.iter().flatten());
-        std::fs::write(std::path::Path::new(&dir).join("card.ppm"), out).expect("written");
+        std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), out).expect("written");
+        }
     }
 }
