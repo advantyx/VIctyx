@@ -162,10 +162,11 @@ struct Ready {
     device: ID3D12Device5,
     decode: Pass,
     positions: Pass,
-    /// The empty top level (built and run before anything could bind it),
-    /// and its cached GPU virtual address.
+    /// The empty top level (built and run before anything could bind it; with [`no_scene`] that of
+    /// [`far_scene`]), its cached GPU virtual address, and the bottom level it names.
     empty: ID3D12Resource,
     empty_gpu: u64,
+    _far: Option<ID3D12Resource>,
     /// The sites' counters (`victyx_shader::emit::sites::RT_COUNTS` dwords), then the
     /// instance misses: written by shaders, read here, plus its cached GPU address.
     counts: ID3D12Resource,
@@ -217,29 +218,19 @@ fn ready() -> Option<&'static Ready> {
         .as_ref()
 }
 
-/// `VICTYX_RT=off`: no bottom level is built, and the dispatches that trace are left out
-/// ([`left_out`]). The top levels are built, over instances that name none (mask 0), so a draw that
-/// traces finds nothing: for a card too weak for the rays, or one whose driver fails in them.
+/// `VICTYX_RT=off`: none of the title's structures is built, and every program that traces runs over
+/// one no ray hits ([`far_scene`]). Its misses are the title's own: a point is lit, light and
+/// reflections come from the sky. Left out instead, its targets keep what they held, and shadows and
+/// water are black. For a card too weak for the scene's rays, or one whose driver fails in them.
 fn no_scene() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
     *OFF.get_or_init(|| {
         let off = victyx_core::switch::word("VICTYX_RT", &["off", "on"]) == Some("off");
         if off {
-            tracing::info!("host ray tracing: VICTYX_RT=off, no object is built and the dispatches that trace are left out");
+            tracing::info!("host ray tracing: VICTYX_RT=off, no object is built and every ray misses");
         }
         off
     })
-}
-
-/// Whether a dispatch of program `hash` that traces rays is left out: with [`no_scene`], as on AMD's
-/// cards some of the title's programs never end over a scene with nothing in it ([`drop_unbuilt`])
-/// and the device is lost.
-pub(crate) fn left_out(hash: &str) -> bool {
-    let out = no_scene();
-    if out {
-        count(hash, P_DROPPED);
-    }
-    out
 }
 
 /// [`Ready`] if it is made, without making it.
@@ -285,7 +276,12 @@ fn make_ready() -> Option<Ready> {
         CountsHeap::CpuShared => unreachable!(),
     };
     crate::host::name(&counts, || "host ray tracing counts".into());
-    let empty = make_empty(host, &device)?;
+    let (empty, far) = if no_scene() {
+        let (top, bottom) = far_scene(host, &device)?;
+        (top, Some(bottom))
+    } else {
+        (make_empty(host, &device)?, None)
+    };
     // SAFETY: live buffers owned by `Ready` for the process lifetime.
     let empty_gpu = unsafe { empty.GetGPUVirtualAddress() };
     let counts_gpu = unsafe { counts.GetGPUVirtualAddress() };
@@ -295,6 +291,7 @@ fn make_ready() -> Option<Ready> {
         positions,
         empty,
         empty_gpu,
+        _far: far,
         counts,
         counts_gpu,
         #[cfg(feature = "diagnostics")]
@@ -576,16 +573,26 @@ const X_WITHOUT: usize = 8;
 const X_ARRAYS_MOVED: usize = 9;
 static POS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 
-/// The empty top level, built on a list of ours and run now.
-fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Option<ID3D12Resource> {
-    let inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
-        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-        DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
-        ..Default::default()
-    };
+/// Vertices of the triangle [`far_scene`] holds: a metre wide and a thousand kilometres under the
+/// map, past the end of every ray of the title.
+const FAR_TRIANGLE: [f32; 9] = [0.0, 0.0, -1.0e6, 1.0, 0.0, -1.0e6, 0.0, 1.0, -1.0e6];
+
+/// An instance description (`D3D12_RAYTRACING_INSTANCE_DESC`) of the bottom level at `bottom`, where
+/// its triangles are and seen by every ray (mask 0xFF), as its 16 dwords.
+fn plain_instance(bottom: u64) -> [u32; 16] {
+    let one = 1.0f32.to_bits();
+    [one, 0, 0, 0, 0, one, 0, 0, 0, 0, one, 0, 0xFF00_0000, 0, bottom as u32, (bottom >> 32) as u32]
+}
+
+/// Records the build of `inputs` into a new structure, whose scratch `list` keeps.
+fn build_own(
+    device: &ID3D12Device5,
+    list: &HostList,
+    inputs: &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS,
+) -> Option<ID3D12Resource> {
     let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
-    // SAFETY: plain inputs, no descriptions.
-    unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info) };
+    // SAFETY: plain inputs; a geometry they point to is the caller's and alive.
+    unsafe { device.GetRaytracingAccelerationStructurePrebuildInfo(inputs, &mut info) };
     let structure = buffer(
         info.ResultDataMaxSizeInBytes,
         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
@@ -593,23 +600,97 @@ fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Optio
     )?;
     let scratch =
         buffer(info.ScratchDataSizeInBytes.max(256), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing scratch")?;
-    crate::host::name(&structure, || "host ray tracing: the empty top level".into());
-    let list = host.new_list().ok()?;
     let l4 = list.list.cast::<ID3D12GraphicsCommandList4>().ok()?;
     // SAFETY: an open list of ours and live buffers.
     unsafe {
         let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
             DestAccelerationStructureData: structure.GetGPUVirtualAddress(),
-            Inputs: inputs,
+            Inputs: *inputs,
             SourceAccelerationStructureData: 0,
             ScratchAccelerationStructureData: scratch.GetGPUVirtualAddress(),
         };
         l4.BuildRaytracingAccelerationStructure(&desc, None);
     }
     list.keep(&scratch);
+    Some(structure)
+}
+
+/// The empty top level, built on a list of ours and run now.
+fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Option<ID3D12Resource> {
+    let inputs = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+        Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+        DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+        ..Default::default()
+    };
+    let list = host.new_list().ok()?;
+    let structure = build_own(device, &list, &inputs)?;
+    crate::host::name(&structure, || "host ray tracing: the empty top level".into());
     list.close();
     host.execute(&[&list]);
     Some(structure)
+}
+
+/// What every ray is traced against with [`no_scene`]: a top level over one bottom level of one
+/// triangle no ray reaches ([`FAR_TRIANGLE`]), built on a list of ours and run now; the top level,
+/// then the bottom level. Not an empty top level: over one, some of the title's programs never end on
+/// AMD's cards and the device is lost ([`drop_unbuilt`]).
+fn far_scene(host: &'static crate::host::Host, device: &ID3D12Device5) -> Option<(ID3D12Resource, ID3D12Resource)> {
+    const INSTANCE_AT: usize = 64;
+    let list = host.new_list().ok()?;
+    let (upload, data) = list.upload(host, 128)?;
+    // SAFETY: a live buffer.
+    let upload_gpu = unsafe { upload.GetGPUVirtualAddress() };
+    // SAFETY: the mapping holds 128 bytes; the triangle takes the first 36.
+    unsafe { std::ptr::copy_nonoverlapping(FAR_TRIANGLE.as_ptr().cast::<u8>(), data, size_of_val(&FAR_TRIANGLE)) };
+    let geometry = D3D12_RAYTRACING_GEOMETRY_DESC {
+        Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+        Flags: D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+            Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+                VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
+                VertexCount: 3,
+                VertexBuffer: D3D12_GPU_VIRTUAL_ADDRESS_AND_STRIDE { StartAddress: upload_gpu, StrideInBytes: 12 },
+                ..Default::default()
+            },
+        },
+    };
+    let bottom = build_own(
+        device,
+        &list,
+        &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+            Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+            DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+            NumDescs: 1,
+            Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 { pGeometryDescs: &geometry },
+            ..Default::default()
+        },
+    )?;
+    crate::host::name(&bottom, || "host ray tracing: the far triangle".into());
+    // SAFETY: a live buffer; an open list of ours; the instance's 64 bytes are the mapping's last.
+    unsafe {
+        let instance = plain_instance(bottom.GetGPUVirtualAddress());
+        std::ptr::copy_nonoverlapping(instance.as_ptr().cast::<u8>(), data.add(INSTANCE_AT), size_of_val(&instance));
+        // (The top level's build reads the bottom level.)
+        let built = D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() };
+        list.list.ResourceBarrier(&[built]);
+    }
+    let top = build_own(
+        device,
+        &list,
+        &D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS {
+            Type: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+            DescsLayout: D3D12_ELEMENTS_LAYOUT_ARRAY,
+            NumDescs: 1,
+            Anonymous: D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS_0 {
+                InstanceDescs: upload_gpu + INSTANCE_AT as u64,
+            },
+            ..Default::default()
+        },
+    )?;
+    crate::host::name(&top, || "host ray tracing: the top level no ray hits".into());
+    list.close();
+    host.execute(&[&list]);
+    Some((top, bottom))
 }
 
 /// A device-local buffer that shaders may write, starting in `state`; `what` it is for, as
@@ -1360,6 +1441,7 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
         return Some((s.gpu, array));
     }
     if let Some(title) = title.filter(|&t| t != 0)
+        && !no_scene()
         && drop_unbuilt()
         && in_structure_memory(title)
     {
@@ -2572,7 +2654,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         Ok(h) => h,
         Err(r) => return refuse(r),
     };
-    if !top && no_scene() {
+    if no_scene() {
         return None;
     }
     let mut job = Job {

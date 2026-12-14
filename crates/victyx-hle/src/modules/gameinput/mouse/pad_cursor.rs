@@ -125,9 +125,33 @@ pub(super) fn restore_for_settings(hwnd: HWND) {
     if is_foreground(hwnd) && position().is_some_and(|p| over_client(hwnd, p)) {
         // Use the standard client cursor at its current position. The window
         // thread has already released any mouse-look capture and hide count.
-        let arrow = unsafe { wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_ARROW) };
+        show_arrow();
+    }
+}
+
+/// Whether Windows draws a pointer now (there is one, and its display count is not negative).
+pub(super) fn is_shown() -> bool {
+    #[cfg(test)]
+    if let Some(hidden) = super::with_mock_os(|mock| mock.hidden_elsewhere) {
+        return !hidden;
+    }
+    let mut info = wm::CURSORINFO { cbSize: size_of::<wm::CURSORINFO>() as u32, ..Default::default() };
+    // SAFETY: a valid output buffer that names its size.
+    let read = unsafe { wm::GetCursorInfo(&mut info) } != 0;
+    !read || info.flags & wm::CURSOR_SHOWING != 0
+}
+
+/// The plain arrow as the pointer, on the window's own thread.
+pub(super) fn show_arrow() {
+    #[cfg(test)]
+    if super::with_mock_os(|_| ()).is_some() {
+        return;
+    }
+    // SAFETY: a system cursor, shared and never freed; null is not set.
+    unsafe {
+        let arrow = wm::LoadCursorW(std::ptr::null_mut(), wm::IDC_ARROW);
         if !arrow.is_null() {
-            unsafe { wm::SetCursor(arrow) };
+            wm::SetCursor(arrow);
         }
     }
 }

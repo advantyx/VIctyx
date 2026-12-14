@@ -30,6 +30,8 @@ use super::{
 };
 
 #[cfg(windows)]
+pub mod menu_gate;
+#[cfg(windows)]
 mod pad_cursor;
 
 #[cfg(windows)]
@@ -2658,6 +2660,8 @@ type RegisterHook = Arc<dyn Fn(usize) -> bool + Send + Sync>;
 #[cfg(all(windows, test))]
 struct MockOsState {
     register_result: bool,
+    /// The pointer is hidden by a display count that is no capture's.
+    hidden_elsewhere: bool,
     register_hook: Option<RegisterHook>,
     raw_mouse_delta: Option<(i32, i32)>,
     ops: Vec<MockOsOp>,
@@ -3181,6 +3185,18 @@ fn the_menus_mouse_reads_moves_presses_and_the_wheels_way() {
     assert_eq!(menu_mouse_of(0x0202, 0), None);
 }
 
+/// Shows the arrow over the open menu, on the window's own thread: also where the pointer is still
+/// hidden by a display count that is not this thread's capture. Counted as after a capture's end, so
+/// the next one hides it again.
+#[cfg(windows)]
+fn free_menu_pointer() {
+    if !pad_cursor::is_shown() {
+        THREAD_HIDDEN_BY_HWND.with(|cell| cell.set(0));
+        os_show_cursor();
+    }
+    pad_cursor::show_arrow();
+}
+
 #[cfg(windows)]
 pub fn handle_window_message(
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -3257,14 +3273,25 @@ pub fn handle_window_message(
     }
     // VIctyx: with the settings menu open the mouse works it (the cursor is free then).
     if menu_open && !REBIND_CAPTURING.load(Ordering::Relaxed) {
+        // (`WM_SETCURSOR` need not come: not while a window has the mouse captured.)
+        if message == wm::WM_MOUSEMOVE {
+            free_menu_pointer();
+        }
         menu_mouse(hwnd, message, wparam, lparam);
     }
 
     if message == pad_cursor::SETTINGS_OPENED {
         if menu_open {
             MENU_POINTER.store(POINTER_UNREAD, Ordering::Relaxed);
+            menu_gate::cover(hwnd, crate::modules::lifecycle::window_proc as *const () as isize);
             pad_cursor::restore_for_settings(hwnd);
+            free_menu_pointer();
         }
+        return true;
+    }
+    // The title's window has no pointer of its own; the open menu needs one.
+    if menu_open && message == wm::WM_SETCURSOR && (lparam as u16) == wm::HTCLIENT as u16 {
+        free_menu_pointer();
         return true;
     }
 
@@ -6450,6 +6477,7 @@ mod tests {
             let mut guard = MOCK_OS.lock().unwrap_or_else(|e| e.into_inner());
             *guard = Some(MockOsState {
                 register_result: true,
+                hidden_elsewhere: false,
                 register_hook: None,
                 raw_mouse_delta: None,
                 ops: Vec::new(),
@@ -6709,6 +6737,14 @@ mod tests {
                 MockOsOp::RestoreSettingsCursor(target),
             ],
         );
+
+        // Hidden again under the open menu by another than a capture: the next message shows it.
+        use windows_sys::Win32::UI::WindowsAndMessaging as wm;
+        MOCK_OS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().unwrap().hidden_elsewhere = true;
+        assert!(handle_window_message(hwnd, wm::WM_SETCURSOR, target, wm::HTCLIENT as isize));
+        assert_eq!(MockOsGuard::take_ops(), vec![MockOsOp::ShowCursor]);
+        assert!(!handle_window_message(hwnd, wm::WM_MOUSEMOVE, 0, 0x10_0010));
+        assert_eq!(MockOsGuard::take_ops(), vec![MockOsOp::ShowCursor]);
 
         crate::settings::set_menu_open_for_test(false);
         assert!(handle_window_message(hwnd, pad_cursor::SETTINGS_OPENED, 0, 0));

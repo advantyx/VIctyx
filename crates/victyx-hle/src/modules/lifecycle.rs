@@ -314,7 +314,7 @@ fn detach_ime(hwnd: HWND) {
     }
 }
 
-extern "system" fn window_proc(
+pub(super) extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,

@@ -4383,9 +4383,6 @@ impl State {
                     if srv && victyx_shader::emit::sites::is_rtas_slot(slot) {
                         // Ours: the host top level of the structure view the shader's
                         // query traces (`crate::rt`).
-                        if compute && crate::rt::left_out(&stage.shader.hash) {
-                            return false;
-                        }
                         let k = u32::from(slot - victyx_shader::emit::sites::SLOT_RTAS);
                         let title = plan.structure_user[k as usize]
                             .and_then(|(slot, dword)| self.structure_view_address(compute, slot, dword));

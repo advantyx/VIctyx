@@ -374,6 +374,8 @@ pub fn run(
     // Start only after setup succeeds, immediately before title code can run.
     // The guard joins its worker before the mapped image is released.
     let _title_watchdog = quiet_title_watchdog(image.base(), &original_hash);
+    #[cfg(windows)]
+    victyx_hle::modules::gameinput::mouse::menu_gate::guard_mouse();
     // SAFETY: imports are bound; from here on we run title code.
     let main =
         unsafe { image.clone().spawn_main(dlls, victyx_hle::modules::placement::title_thread)? };
