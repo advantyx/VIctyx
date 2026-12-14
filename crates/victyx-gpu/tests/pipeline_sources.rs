@@ -579,6 +579,7 @@ fn translator_setters_are_all_hashed_in_translation_settings() {
         ("set_host_nvidia", "host_nvidia"),
         ("set_host_without_rt", "soft_rt"),
         ("set_host_amd", "bvh_fences_enabled"),
+        ("set_host_packed_shifts", "packed_shifts"),
         ("set_single_return", "single_return"),
         ("set_ps_keep_waterfall_default", "ps_keep_waterfall_enabled"),
     ]);

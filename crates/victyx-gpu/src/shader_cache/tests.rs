@@ -81,6 +81,7 @@ fn base_settings() -> SettingsKeyInputs<'static> {
         view_title_limit: 524_288,
         host_uses_wave32: true,
         bvh_fences_enabled: false,
+        packed_shifts: true,
         heap_first_lane_enabled: false,
         coherent_views_enabled: false,
         loop_exit: false,
@@ -1632,6 +1633,7 @@ fn resolved_host_settings_change_both_keys() {
         assert_ne!(build_digest(&BuildKeyInputs { settings, ..base }), build_digest(&base));
     };
     check(SettingsKeyInputs { bvh_fences_enabled: true, ..base.settings });
+    check(SettingsKeyInputs { packed_shifts: false, ..base.settings });
     check(SettingsKeyInputs { heap_first_lane_enabled: true, ..base.settings });
     check(SettingsKeyInputs { coherent_views_enabled: true, ..base.settings });
     check(SettingsKeyInputs { loop_exit: true, ..base.settings });

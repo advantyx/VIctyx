@@ -1129,6 +1129,37 @@ fn dynamic_refusal_due(failures: u64) -> bool {
     failures == 1 || failures % 1024 == 0
 }
 
+/// The longest a thread waits for a dynamic slot, in milliseconds: a late frame in place of
+/// one with draws missing.
+const SLOT_WAIT_MS: u64 = 50;
+/// How long after a wait that brought nothing the next refusals go without one: what holds the
+/// slots is then not about to finish.
+const SLOT_WAIT_REST_MS: u64 = 1000;
+
+/// Asks `again` (which sleeps a moment first) until it finds slots or [`SLOT_WAIT_MS`] of
+/// `now` have passed. `gave_up` is when the last wait for nothing ended, 0 for never.
+fn wait_for_slots(
+    gave_up: &std::sync::atomic::AtomicU64,
+    now: impl Fn() -> u64,
+    mut again: impl FnMut() -> Option<u32>,
+) -> Option<u32> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let began = now();
+    let last = gave_up.load(Relaxed);
+    if last != 0 && began.saturating_sub(last) < SLOT_WAIT_REST_MS {
+        return None;
+    }
+    while now().saturating_sub(began) < SLOT_WAIT_MS {
+        if let Some(first) = again() {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| tracing::info!("dynamic descriptor slots: all taken, waited for finished lists (said once)"));
+            return Some(first);
+        }
+    }
+    gave_up.store(now().max(1), Relaxed);
+    None
+}
+
 /// The slots a search for a free run of `n` looks at, in order: from `next` to
 /// the end of the ring, then from the start up to `n - 1` slots past `next`,
 /// so a free run that lies across `next` is found too. From `next == 0` the
@@ -1164,8 +1195,31 @@ fn free_run(taken: &[bool], next: usize, n: usize) -> Option<usize> {
 
 impl HostHeap {
     /// `n` consecutive free dynamic slots (view heaps only), taken until
-    /// [`HostHeap::release`]: the first's index.
+    /// [`HostHeap::release`]: the first's index. Where none are free, waits a
+    /// moment for finished lists to give theirs back ([`wait_for_slots`]).
     pub(crate) fn dynamic(&self, n: u32) -> Option<u32> {
+        if self.sampler || n == 0 || n > self.dynamic {
+            return None;
+        }
+        self.dynamic_now(n).or_else(|| {
+            static GAVE_UP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let found = wait_for_slots(&GAVE_UP, crate::host::now_ms, || {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                self.dynamic_now(n)
+            });
+            if found.is_none() {
+                static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let failures = REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                if dynamic_refusal_due(failures) {
+                    tracing::warn!(n, failures, "dynamic descriptor slots: no free run, what asked for it is not made");
+                }
+            }
+            found
+        })
+    }
+
+    /// [`HostHeap::dynamic`] as the slots are now.
+    fn dynamic_now(&self, n: u32) -> Option<u32> {
         let _zone = victyx_tracy::zone_fine!("tables: take dynamic slots");
         if self.sampler || n == 0 || n > self.dynamic {
             return None;
@@ -1186,11 +1240,6 @@ impl HostHeap {
         let Some(first) = found else {
             if enough {
                 self.too_long.fetch_min(n as u32, std::sync::atomic::Ordering::Relaxed);
-            }
-            static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let failures = REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            if dynamic_refusal_due(failures) {
-                tracing::warn!(n, failures, "dynamic descriptor slots: no free run, what asked for it is not made");
             }
             #[cfg(feature = "diagnostics")]
             {
@@ -4807,6 +4856,27 @@ mod tests {
         // keeps the title's count (and is refused as past the end).
         assert_eq!(elements_inside(182452224 / 4, 16, 4, 182452224), 16);
         assert_eq!(elements_inside(182452224 / 4 - 1, 16, 4, 182452224), 1);
+    }
+
+    #[test]
+    fn a_wait_for_slots_ends_with_a_slot_or_rests() {
+        use std::cell::Cell;
+        let (clock, gave_up) = (Cell::new(5000), std::sync::atomic::AtomicU64::new(0));
+        let mut asked = 0;
+        let mut ask = |from: u32| {
+            super::wait_for_slots(&gave_up, || clock.get(), || {
+                clock.set(clock.get() + 1);
+                asked += 1;
+                (asked >= from).then_some(7)
+            })
+        };
+        assert_eq!(ask(3), Some(7));
+        assert_eq!(ask(u32::MAX), None);
+        assert_eq!(clock.get(), 5003 + super::SLOT_WAIT_MS);
+        // Right after a wait for nothing, none; later, one again.
+        assert_eq!(ask(0), None);
+        clock.set(clock.get() + super::SLOT_WAIT_REST_MS);
+        assert_eq!(ask(0), Some(7));
     }
 
     #[test]

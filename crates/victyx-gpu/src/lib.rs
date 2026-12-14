@@ -56,6 +56,7 @@ mod sparse;
 mod together;
 pub mod cardmem;
 mod hostmem;
+mod priority;
 mod vkqueue;
 mod poolheap;
 mod quiet;

@@ -74,6 +74,9 @@ pub(crate) struct Readback {
     /// The hash of its title memory as the layer last left it (a landing)
     /// or sent it up (an upload); `None` before either.
     hash: Mutex<Option<[u8; 32]>>,
+    /// An upload went up while landings kept changing the bytes: the next
+    /// close sends the object again whatever it finds ([`closing`]).
+    resend: AtomicBool,
     #[cfg(feature = "diagnostics")]
     landings: AtomicU64,
     /// Read locks by what they found ([`Found`]).
@@ -156,6 +159,57 @@ impl Readback {
         *slot = Some(hash);
         self.seq.fetch_add(2, Ordering::Release);
     }
+
+    /// Fills `out` through `read` and publishes its hash, if no landing
+    /// wrote meanwhile. Whether it did.
+    fn try_snapshot(&self, out: &mut [u8], read: &mut impl FnMut(&mut [u8])) -> bool {
+        let seq = self.seq.load(Ordering::Acquire);
+        if seq % 2 != 0 {
+            return false;
+        }
+        read(out);
+        std::sync::atomic::fence(Ordering::Acquire);
+        let hash = *blake3::hash(out).as_bytes();
+        let mut slot = self.hash.lock().unwrap_or_else(|e| e.into_inner());
+        if self.seq.load(Ordering::Acquire) != seq {
+            return false;
+        }
+        *slot = Some(hash);
+        self.seq.fetch_add(2, Ordering::Release);
+        true
+    }
+
+    /// Fills `out`, the bytes an upload sends, through `read`, and
+    /// publishes their hash with them. Read and hash apart, a landing in
+    /// between would have its bytes replaced on the card by older ones, and
+    /// the next close would take them for a CPU write. A try that met a
+    /// landing is made again; when every one did, the last read goes up and
+    /// the next close sends the object again.
+    fn snapshot_upload(&self, out: &mut [u8], mut read: impl FnMut(&mut [u8])) {
+        for _ in 0..Self::TRIES {
+            if self.try_snapshot(out, &mut read) {
+                return;
+            }
+            add(UPLOAD_RETRIED, 1);
+            std::thread::yield_now();
+        }
+        for _ in 0..Self::YIELDS {
+            if self.seq.load(Ordering::Acquire) % 2 == 0 {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        if self.try_snapshot(out, &mut read) {
+            return;
+        }
+        once!("a readback object's upload met a landing at every try; its next close sends it again");
+        self.resend.store(true, Ordering::Release);
+        read(out);
+        self.finish_upload(*blake3::hash(out).as_bytes());
+    }
+
+    const TRIES: usize = 8;
+    const YIELDS: usize = 1000;
 
     /// Evaluates `sample()` under the `seq` seqlock and compares it against
     /// `self.hash` only if `seq` remained unchanged and even across both the
@@ -268,7 +322,11 @@ const VERIFY_EQUAL: usize = 38;
 const VERIFY_DIFFERENT: usize = 39;
 #[cfg(feature = "diagnostics")]
 const VERIFY_SKIPPED: usize = 40;
-const N: usize = 41;
+/// Tries of an upload's snapshot made again for a landing meanwhile, and
+/// closes that sent an object again.
+const UPLOAD_RETRIED: usize = 41;
+const UPLOAD_RESENT: usize = 42;
+const N: usize = 43;
 
 static EVER: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
 
@@ -300,6 +358,7 @@ pub(crate) fn created(start: usize, len: usize, coherent: bool) {
         sent: AtomicU64::new(0),
         seq: AtomicU64::new(0),
         hash: Mutex::new(None),
+        resend: AtomicBool::new(false),
         #[cfg(feature = "diagnostics")]
         landings: AtomicU64::new(0),
         #[cfg(feature = "diagnostics")]
@@ -601,10 +660,15 @@ pub(crate) fn land(backs: Vec<Back>) {
     }
 }
 
-/// `bytes`, the object's title memory, went up to its card copy
-/// (`crate::shadow`'s uploads): what the layer left on the card.
-pub(crate) fn sent_up(rb: &Readback, bytes: &[u8]) {
-    rb.finish_upload(*blake3::hash(bytes).as_bytes());
+/// The object's title memory goes up to its card copy (`crate::shadow`'s
+/// uploads): `out`, of the object's length, is given the bytes to send.
+pub(crate) fn upload_snapshot(rb: &Readback, out: &mut [u8]) {
+    rb.snapshot_upload(out, |out| {
+        // A page not readable reads as zeros.
+        if !crate::host::read_title(rb.start as *const u8, out) {
+            out.fill(0);
+        }
+    });
 }
 
 // ----- The title's locks -----
@@ -661,25 +725,28 @@ pub(crate) fn locked(rb: &Readback, read: bool) {
 /// write, which goes up whole to the card ahead of the next submission.
 pub(crate) fn closing(rb: &Readback) {
     add(CLOSES, 1);
+    let resend = rb.resend.swap(false, Ordering::AcqRel);
     match rb.compare_seqlocked(|| title_hash(rb)) {
-        Compared::NotJudged => {
+        Compared::NotJudged if !resend => {
             add(CLOSE_NOT_JUDGED, 1);
             return;
         }
-        Compared::Equal(_, _) => {
+        Compared::Equal(_, _) if !resend => {
             add(CLOSE_UNCHANGED, 1);
             return;
         }
-        Compared::Different { .. } => {}
+        Compared::Different { .. } => {
+            add(CPU_WRITES, 1);
+            add(CPU_WRITE_BYTES, rb.len as u64);
+            #[cfg(feature = "diagnostics")]
+            rb.cpu_writes.fetch_add(1, Relaxed);
+            if !rb.in_air.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+                add(CPU_WRITES_IN_AIR, 1);
+            }
+        }
+        _ => add(UPLOAD_RESENT, 1),
     }
-    add(CPU_WRITES, 1);
-    add(CPU_WRITE_BYTES, rb.len as u64);
-    #[cfg(feature = "diagnostics")]
-    rb.cpu_writes.fetch_add(1, Relaxed);
-    if !rb.in_air.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
-        add(CPU_WRITES_IN_AIR, 1);
-    }
-    if !crate::shadow::readback_written(rb.start as u64) {
+    if !crate::shadow::readback_written(rb.start as u64) && !resend {
         add(CPU_WRITES_NO_COPY, 1);
     }
 }

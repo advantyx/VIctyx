@@ -2159,6 +2159,9 @@ fn in_world_load(hooked: bool, hold: bool, phases_done: bool, hold_ended_ms: u64
 fn listed() {
     HOLD.store(true, Ordering::Relaxed);
     let spawned = std::thread::Builder::new().name("victyx-pipelines-listed".into()).spawn(|| {
+        // Below the title's threads: on few processors the jobs its start
+        // waits for come before the tens of thousands queued here.
+        set_own_thread_priority(false);
         let began = Instant::now();
         // Before any listed pipeline is queued: those it names are then
         // passed over undescribed (`Pending::make`).

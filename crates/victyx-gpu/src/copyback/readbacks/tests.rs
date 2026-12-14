@@ -400,6 +400,7 @@ fn test_readback(buf: &[u8]) -> Arc<Readback> {
         sent: AtomicU64::new(0),
         seq: AtomicU64::new(0),
         hash: Mutex::new(Some(*blake3::hash(buf).as_bytes())),
+        resend: AtomicBool::new(false),
         #[cfg(feature = "diagnostics")]
         landings: AtomicU64::new(0),
         #[cfg(feature = "diagnostics")]
@@ -552,4 +553,46 @@ fn seqlock_concurrent_land_and_upload_never_produce_false_different() {
         "readers must judge an uncontested compare Equal (not_judged={})",
         not_judged_count.load(Relaxed)
     );
+}
+
+fn hash_of(bytes: &[u8]) -> [u8; 32] {
+    *blake3::hash(bytes).as_bytes()
+}
+
+#[test]
+fn a_landing_during_an_uploads_read_is_what_goes_up() {
+    let title = std::cell::RefCell::new(vec![0x11u8; 4096]);
+    let rb = test_readback(&title.borrow());
+    let mut landed = false;
+    let mut card = vec![0u8; 4096];
+    rb.snapshot_upload(&mut card, |out| {
+        out.copy_from_slice(&title.borrow());
+        if !std::mem::replace(&mut landed, true) {
+            rb.begin_land();
+            title.borrow_mut().fill(0x22);
+            rb.finish_land(Some(hash_of(&title.borrow())));
+        }
+    });
+    assert!(card == *title.borrow(), "bytes from before the landing went up");
+    let close = rb.compare_seqlocked(|| Some(hash_of(&title.borrow())));
+    assert!(matches!(close, Compared::Equal(..)), "{close:?}");
+    assert!(!rb.resend.load(Relaxed));
+}
+
+#[test]
+fn an_upload_that_met_a_landing_at_every_try_is_sent_again_once() {
+    let title = std::cell::RefCell::new(vec![0u8; 4096]);
+    let rb = test_readback(&title.borrow());
+    let mut card = vec![0u8; 4096];
+    rb.snapshot_upload(&mut card, |out| {
+        out.copy_from_slice(&title.borrow());
+        rb.begin_land();
+        title.borrow_mut()[0] += 1;
+        rb.finish_land(Some(hash_of(&title.borrow())));
+    });
+    // What went up is what was hashed, and the next close does not trust it.
+    assert_eq!(*rb.hash.lock().unwrap(), Some(hash_of(&card)));
+    assert!(rb.resend.load(Relaxed));
+    closing(&rb);
+    assert!(!rb.resend.load(Relaxed));
 }

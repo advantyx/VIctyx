@@ -416,8 +416,27 @@ pub fn ask_own_scale(ratio: Option<(u32, u32)>) {
 /// scale: each render side the output's times the scale as the title works
 /// it out (`numerator * side / denominator`, rounding down), resolved to
 /// the whole output as FidelityFX's is.
+///
+/// On an AMD card only. The title makes its own upscaler's resources for two thirds of the
+/// output, and at 1/1 on an NVIDIA card it reads through a null pointer right after the start,
+/// at every start since the setting is kept. Every other card keeps the title's sizes.
 pub fn own_sizes(width: i32, height: i32) -> Option<((i32, i32), (i32, i32))> {
-    own_sizes_at(OWN_SCALE.load(Relaxed), width, height)
+    let amd = crate::host::host_if_initialized().is_some_and(crate::host::Host::is_amd);
+    own_sizes_on(amd, OWN_SCALE.load(Relaxed), width, height)
+}
+
+fn own_sizes_on(amd: bool, packed: u64, width: i32, height: i32) -> Option<((i32, i32), (i32, i32))> {
+    if packed != 0 && !amd {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::info!(
+                "upscaler: the title's own upscaler keeps its two thirds of the output on this card; the render scale \
+                 applies to DLSS and FSR"
+            );
+        }
+        return None;
+    }
+    own_sizes_at(packed, width, height)
 }
 
 fn own_sizes_at(packed: u64, width: i32, height: i32) -> Option<((i32, i32), (i32, i32))> {
@@ -431,7 +450,14 @@ fn own_sizes_at(packed: u64, width: i32, height: i32) -> Option<((i32, i32), (i3
 
 #[cfg(test)]
 mod own_scale_tests {
-    use super::{DLSS, OWN, own_scale_waits, own_sizes_at};
+    use super::{DLSS, OWN, own_scale_waits, own_sizes_at, own_sizes_on};
+
+    #[test]
+    fn only_an_amd_card_takes_the_set_scale() {
+        assert_eq!(own_sizes_on(false, packed(1, 1), 2560, 1440), None);
+        assert_eq!(own_sizes_on(false, packed(1, 2), 2560, 1440), None);
+        assert_eq!(own_sizes_on(true, packed(1, 1), 2560, 1440), Some(((2560, 1440), (2560, 1440))));
+    }
 
     #[test]
     fn a_scale_change_the_block_does_not_show_still_resets_the_frame() {

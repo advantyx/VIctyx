@@ -71,6 +71,7 @@ struct SettingsKeyInputs<'a> {
     view_title_limit: u32,
     host_uses_wave32: bool,
     bvh_fences_enabled: bool,
+    packed_shifts: bool,
     heap_first_lane_enabled: bool,
     coherent_views_enabled: bool,
     loop_exit: bool,
@@ -184,6 +185,10 @@ fn hash_settings(hash: &mut blake3::Hasher, settings: &SettingsKeyInputs<'_>) {
     if settings.ps_keep_waterfall_enabled {
         hash_tagged(hash, b"opt", b"ps_keep_waterfall", &[1]);
     }
+    // Recorded only when off, so the keys of other hosts stay as they were.
+    if !settings.packed_shifts {
+        hash_tagged(hash, b"opt", b"packed_shifts", &[0]);
+    }
 
     for (&name, value) in settings.extra_switches {
         hash_tagged(hash, b"switch", name.as_bytes(), value.as_slice());
@@ -221,6 +226,7 @@ fn with_current_settings<R>(f: impl FnOnce(&SettingsKeyInputs<'_>) -> R) -> R {
     let quads = victyx_shader::emit::no_live_quads_key();
     let settings = SettingsKeyInputs {
         bvh_fences_enabled: victyx_shader::emit::bvh_fences_enabled(),
+        packed_shifts: victyx_shader::emit::packed_shifts(),
         heap_first_lane_enabled: victyx_shader::emit::heap_first_lane_enabled(),
         coherent_views_enabled: victyx_shader::emit::coherent_views_enabled(),
         loop_exit: victyx_shader::emit::loop_exit(),

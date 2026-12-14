@@ -40,6 +40,8 @@ Written anew for VIctyx unless the source file says it is ported:
 - **Androtim/MiniXS:** when a rebuilt ray tracing structure takes its slots.
 - **SASKOMANDO (SAS CNF LARP LAUNCHER) and moistman7:** the limit on fast camera turns that shortens motion vectors.
 - **Edynu/larp-amd-rdna** and **larp-amd-21x9-custom:** copying shared tails in shaders, for Radeon cards.
+- **RicerBoy/DropItLikeItsHot:** buffers sent up again as one snapshot with their check.
+- **larpcity-neo:** shader preparation below the title's own threads.
 - **OceanDrive, jaxe, larpcity-neo, Mandy** and **SousaTrashBin/larp:** named in the source where they are used.
 
 ## Add-ons

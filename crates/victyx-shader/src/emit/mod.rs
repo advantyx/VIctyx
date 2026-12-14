@@ -270,6 +270,26 @@ pub fn native_half() -> bool {
     *ON.get_or_init(|| windows_switch("VICTYX_NATIVE_HALF"))
 }
 
+/// Whether the host reads a view's alignment from its table word ([`packed_shifts`]): set by
+/// `victyx-gpu` when it makes its device, before any translation.
+static HOST_PACKED_SHIFTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Sets the host's default for [`packed_shifts`].
+pub fn set_host_packed_shifts(on: bool) {
+    HOST_PACKED_SHIFTS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the bytes a raw view begins early by come from the bits the layer packs into a
+/// table's word, in place of the host's table of shifts: one load less a view. The host's
+/// default ([`set_host_packed_shifts`]) unless `VICTYX_PACKED_SHIFT` says. Part of the
+/// translation: the shader cache keys on it.
+pub fn packed_shifts() -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    ASKED
+        .get_or_init(|| victyx_core::switch::asked("VICTYX_PACKED_SHIFT"))
+        .unwrap_or_else(|| HOST_PACKED_SHIFTS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// The host device has no ray tracing the layer uses (DXR below tier 1.1, or unread): set by
 /// `victyx-gpu` when it makes its device, before any translation ([`soft_rt`]).
 static HOST_WITHOUT_RT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

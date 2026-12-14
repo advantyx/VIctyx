@@ -15162,14 +15162,14 @@ impl<'a> Lower<'a> {
     ///   (`BYTES_IN_HEAP`) is set; on raw UAVs (`allow_in_heap == false`),
     ///   returns `packed_shift` directly (`<= 12`).
     /// - When `!through_tables(src, true)` (pure `ResourceHeap` bindless or
-    ///   mixed `Table` + `ResourceHeap`), falls back to `t253` (`shift_at`),
+    ///   mixed `Table` + `ResourceHeap`), or without [`super::packed_shifts`], falls back to `t253` (`shift_at`),
     ///   masking `index & 0xCFFF_FFFF` when any leaf is tabled (clears bits
     ///   `28..29` while preserving bit 31 for `in_heap` / `UMin`).
     fn listed_shift_bounded(&mut self, src: &Source, index: V, allow_in_heap: bool) -> (V, u32) {
         if !self.through_tables(src, false) {
             return (self.shift_at(index), super::shader::CONSTANTS_REACH as u32);
         }
-        let all_tabled = self.through_tables(src, true);
+        let all_tabled = super::packed_shifts() && self.through_tables(src, true);
         let key = (self.cur, index, all_tabled, allow_in_heap);
         if let Some(&v) = self.listed_shifts.get(&key) {
             return v;

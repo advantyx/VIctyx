@@ -3075,6 +3075,23 @@ pub(crate) fn frame_thread() {
     }
 }
 
+/// [`frame_thread`] for the two threads that take back what finished submissions held (the
+/// relay and the lander): they run at `THREAD_PRIORITY_HIGHEST`, as the title's job and
+/// recording threads do (`VICTYX_LAND_PRIORITY`). Below those, on a processor with nothing to
+/// spare, lists are recorded faster than finished ones are taken back, and descriptor slots
+/// and upload memory run out.
+fn landing_thread() {
+    frame_thread();
+    #[cfg(windows)]
+    if victyx_core::switch::on("VICTYX_LAND_PRIORITY") {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+        // SAFETY: the pseudo-handle of this thread.
+        if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) } {
+            tracing::warn!(error = %e, "submissions: a thread that takes finished lists back keeps its priority");
+        }
+    }
+}
+
 /// Ends the run on a host GPU failure: what failed, the removal reason and
 /// the debug layer's first error, if any (`VICTYX_D3D12_DEBUG=1` names
 /// the command, on a D3D12 that has the layer).
@@ -3580,6 +3597,18 @@ fn a_run_without_a_device_says_why_and_what_to_check() {
     }
     assert!(!text.contains("vkd3d"));
     assert!(no_device_refusal("x", true).contains("vkd3d-proton"));
+}
+
+/// An AMD RDNA 4 card (Navi 48 and Navi 44).
+fn is_rdna4_device(vendor: u32, device_id: u32) -> bool {
+    vendor == 0x1002 && device_id & 0xff00 == 0x7500
+}
+
+#[cfg(test)]
+#[test]
+fn rdna4_is_amd_device_0x75xx() {
+    assert!(is_rdna4_device(0x1002, 0x7550) && is_rdna4_device(0x1002, 0x7590));
+    assert!(!is_rdna4_device(0x1002, 0x744c) && !is_rdna4_device(0x10de, 0x7550));
 }
 
 /// Whether the card is AMD's, set as the device is made.
@@ -4448,6 +4477,11 @@ fn create() -> windows::core::Result<Host> {
         let desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
         let is_amd = desc.as_ref().is_some_and(desc_amd);
         victyx_shader::emit::set_host_amd(is_amd);
+        // Off on RDNA 4: black blocks in fog were reported there with alignment read from the
+        // table's word.
+        victyx_shader::emit::set_host_packed_shifts(
+            !desc.as_ref().is_some_and(|d| is_rdna4_device(d.VendorId, d.DeviceId)),
+        );
         CARD_IS_AMD.store(is_amd, Ordering::Relaxed);
         if is_amd {
             tracing::info!(
@@ -9027,7 +9061,7 @@ static LAND_STATS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomi
 /// the air ([`late_most`]) leaves landed lists out. It never ends; the
 /// process ends it.
 fn lander() {
-    frame_thread();
+    landing_thread();
     loop {
         let landed = {
             let mut line = line();
@@ -9138,7 +9172,7 @@ struct RelayFetch {
 /// lists is left to [`lander`], looking at what queues hold to
 /// [`late_helper`].
 fn relay_worker() {
-    frame_thread();
+    landing_thread();
     let Some(host) = host() else {
         return;
     };
