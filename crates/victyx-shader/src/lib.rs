@@ -96,6 +96,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/bitcode/opt/remat.rs"),
         include_str!("emit/bitcode/opt/nest.rs"),
         include_str!("emit/bitcode/opt/tails.rs"),
+        include_str!("emit/bitcode/opt/classes.rs"),
         include_str!("emit/by_hash.rs"),
         include_str!("emit/container.rs"),
         include_str!("emit/halves.rs"),

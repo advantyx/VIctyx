@@ -59,6 +59,7 @@
 
 use std::hash::{Hash, Hasher};
 
+mod classes;
 mod guarded_facts;
 mod nest;
 mod remat;
@@ -109,8 +110,12 @@ pub const NEST: u32 = 2048;
 /// copied into each block that jumps to it (`tails.rs`), after every other pass. Not in
 /// [`ALL`]: [`REUSE`] could join what it copied again.
 pub const TAILS: u32 = 4096;
-/// The passes outside [`ALL`] that `VICTYX_SHADER_OPT` can ask for, run after the others.
-pub const LAST: u32 = REMAT | NEST | TAILS;
+/// VIctyx (on an AMD host by default): the zero test of the console's legacy multiply stays only
+/// where a factor can be infinite or NaN (`classes.rs`), before every other pass. Not in [`ALL`]:
+/// not exact for such values from memory.
+pub const CLASSES: u32 = 8192;
+/// The passes outside [`ALL`] that `VICTYX_SHADER_OPT` can ask for.
+pub const LAST: u32 = REMAT | NEST | TAILS | CLASSES;
 /// The passes over the module (including opt-in [`HOIST`], [`LICM`] and [`GUARDED`]).
 pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | FIXED | HOIST | LICM | GUARDED;
 /// The passes enabled by default (everything except opt-in [`HOIST`], [`LICM`] and [`GUARDED`]).
@@ -664,6 +669,10 @@ impl Module {
         let effects = (passes & (FOLD | REUSE | FACTS | LOADS | FIXED | DEAD | HOIST | LICM | GUARDED) != 0)
             .then(|| self.effects());
         let mut dead_clean = false;
+        // (First: the shapes are the lowering's own.)
+        if passes & CLASSES != 0 {
+            self.drop_zero_tests();
+        }
         if passes & (FOLD | REUSE | FACTS | LOADS | FIXED | HOIST | LICM | GUARDED) != 0 {
             let effects = effects.as_deref().expect("effects computed");
             let merging = passes & (FOLD | REUSE | FACTS | LOADS | FIXED) != 0;

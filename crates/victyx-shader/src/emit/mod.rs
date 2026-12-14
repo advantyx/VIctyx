@@ -389,7 +389,7 @@ pub fn shader_opt() -> u32 {
 
 /// The passes run where `VICTYX_SHADER_OPT` names none.
 fn default_shader_opt() -> u32 {
-    bitcode::opt::DEFAULT | if lower::host_is_amd() { bitcode::opt::TAILS } else { 0 }
+    bitcode::opt::DEFAULT | if lower::host_is_amd() { bitcode::opt::TAILS | bitcode::opt::CLASSES } else { 0 }
 }
 
 /// Whether mesh primitive exports strip edge flags from their vertex indices.
@@ -481,7 +481,7 @@ fn parse_loop_limit(value: Option<&str>) -> u32 {
 
 #[cfg(test)]
 mod shader_env_tests {
-    use super::bitcode::opt::{ALL, DEFAULT, LAST, TAILS};
+    use super::bitcode::opt::{ALL, CLASSES, DEFAULT, LAST, TAILS};
     use super::{DEFAULT_LOOP_LIMIT, parse_loop_limit, parse_shader_opt};
 
     #[test]
@@ -502,7 +502,7 @@ mod shader_env_tests {
             }
         }
         let _host = Host(super::lower::TEST_HOST_AMD.replace(Some(true)));
-        assert_eq!(parse_shader_opt(None), DEFAULT | TAILS);
+        assert_eq!(parse_shader_opt(None), DEFAULT | TAILS | CLASSES);
         assert_eq!(parse_shader_opt(Some("127")), 127);
         assert_eq!(parse_shader_opt(Some("0")), 0);
         super::lower::TEST_HOST_AMD.set(Some(false));
