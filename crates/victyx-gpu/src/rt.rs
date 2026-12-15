@@ -2959,12 +2959,13 @@ fn describe(g: u64, stand_in: u64) -> Result<Described, Refusal> {
 /// least memory on a small card, where structures take room from the textures. Elsewhere one that
 /// is never updated is built once and traced in every frame, so it is asked for as fast to trace
 /// (D3D12 takes only one of the two preferences). The top level is small and walked by every ray,
-/// so it stays as the title asks, and so does what is updated.
+/// so it stays as the title asks (unless `VICTYX_RT_TOP_FLAGS` says otherwise), and so does what is
+/// updated.
 fn host_flags(top: bool, flags: u32, small_card: bool) -> u32 {
     const UPDATED: u32 = (D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE.0
         | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE.0) as u32;
     if top {
-        flags
+        top_flags(flags, top_preference())
     } else if small_card {
         flags | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_MINIMIZE_MEMORY.0 as u32
     } else if flags & UPDATED == 0 {
@@ -2972,6 +2973,31 @@ fn host_flags(top: bool, flags: u32, small_card: bool) -> u32 {
             | D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE.0 as u32
     } else {
         flags
+    }
+}
+
+/// `VICTYX_RT_TOP_FLAGS`: `trace` builds every top level as fast to trace, `build` as fast to
+/// build; unset (or anything else) leaves the title's preference. A top level is rebuilt every
+/// frame and walked by every ray, so which one wins depends on the card: MrEikka/jaxe sets
+/// `trace` on RX 9000 cards (its `JAXE_RT_FAST_TRACE=1`), where it measured `build` slower.
+/// Same structures, same picture.
+fn top_preference() -> u8 {
+    static PREF: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *PREF.get_or_init(|| match std::env::var("VICTYX_RT_TOP_FLAGS").as_deref().map(str::trim) {
+        Ok("trace") => 1,
+        Ok("build") => 2,
+        _ => 0,
+    })
+}
+
+/// A top level's `flags` under [`top_preference`] (the two preferences exclude each other).
+fn top_flags(flags: u32, preference: u8) -> u32 {
+    const TRACE: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE.0 as u32;
+    const BUILD: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD.0 as u32;
+    match preference {
+        1 => flags & !BUILD | TRACE,
+        2 => flags & !TRACE | BUILD,
+        _ => flags,
     }
 }
 
@@ -3330,6 +3356,17 @@ mod build_flags_tests {
         // What is updated is built again and again, and the top level in every frame.
         assert_eq!(host_flags(false, build | update, false), build | update);
         assert_eq!(host_flags(true, build, false), build);
+    }
+
+    #[test]
+    fn a_top_level_preference_replaces_the_other_and_keeps_every_other_flag() {
+        let trace = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE.0 as u32;
+        let build = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD.0 as u32;
+        let update = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE.0 as u32;
+        assert_eq!(top_flags(build | update, 0), build | update);
+        assert_eq!(top_flags(build | update, 1), trace | update);
+        assert_eq!(top_flags(trace | update, 2), build | update);
+        assert_eq!(top_flags(update, 1), trace | update);
     }
 }
 
