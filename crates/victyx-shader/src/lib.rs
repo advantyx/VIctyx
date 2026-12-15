@@ -198,4 +198,5 @@ pub const SWITCHES: &[&str] = &[
     "VICTYX_SHORT_GUARDS",
     "VICTYX_SITE_FENCES",
     "VICTYX_SOFT_RT",
+    "VICTYX_UNIFORM_LOADS",
 ];

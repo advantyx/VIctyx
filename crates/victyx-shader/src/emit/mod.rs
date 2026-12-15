@@ -264,6 +264,21 @@ pub fn join_edges() -> bool {
     *ON.get_or_init(|| windows_switch("VICTYX_JOIN_EDGES"))
 }
 
+/// `VICTYX_UNIFORM_LOADS`: in a compute program, each 32-bit element a buffer or texture read
+/// gives at a wave-uniform place goes through `WaveReadLaneFirst` at once
+/// ([`bitcode::Module::first_lane_loads`]), so that the AMD compiler keeps it, and what is
+/// computed from it, in scalar registers as the console's did (jaxe: CS 6697dff1 198 -> 192
+/// VGPRs, 7 -> 8 waves). Exact: a place is taken as uniform only where the module proves it
+/// (the lanes that run the read together read the same bytes). Compute only: in 3 of 9
+/// pixel programs jaxe measured the driver's code ran fewer waves. On by default on Windows
+/// ([`WINDOWS_AMD_DEFAULTS`]), off under Wine; `0` / `1` say otherwise. Part of the
+/// translation: the shader cache keys on it ([`crate::SWITCHES`], and its value as this host
+/// takes it). Ported from jaxe (MrEikka), which had it from cool_fox 1e316adbe.
+pub fn uniform_loads() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| windows_switch("VICTYX_UNIFORM_LOADS"))
+}
+
 /// `VICTYX_NATIVE_HALF`: the console's 16-bit float results are narrowed by the card's own
 /// conversion (`fptrunc` to a native `half`, SM 6.2 16-bit types) instead of on the bits,
 /// some 45 integer instructions a result. The console's packed 16-bit math is done in f32 and

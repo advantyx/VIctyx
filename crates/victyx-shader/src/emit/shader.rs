@@ -1027,6 +1027,17 @@ impl Shader {
     fn finish_with_exits(mut self, exits: Option<(bool, bool)>) -> (Vec<u8>, usize) {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
         self.fix_user_data_size(ud_size);
+        // (`VICTYX_UNIFORM_LOADS`: before the clean-up; compute programs only, as jaxe
+        // measured: in 3 of its 9 pixel programs the driver's code ran fewer waves. The
+        // clean-up passes leave the first-lane reads as they are, `FIRST` and
+        // `VICTYX_HEAP_FIRST_LANE` being the lowering's own.)
+        if self.threads.is_some()
+            && self.mesh.is_none()
+            && super::uniform_loads()
+            && self.m.first_lane_loads() > 0
+        {
+            self.flags |= flags::WAVE_OPS;
+        }
         // The clean-up, before anything is declared about the code: a
         // feature whose last use it removed must not be declared (the
         // validator compares the flags with what the code uses).
