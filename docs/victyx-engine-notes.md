@@ -8,8 +8,8 @@ generation off. Every switch named here is described in [environment-variables.m
 
 ## Speed
 
-Riding the same lap of the city at 1440p (FSR 3.1 at Performance, ray tracing on, December 2026), VIctyx averaged
-about 53 to 54 fps. The LarpCity version it is built on averaged about 45 fps on the same PC.
+Riding the same lap of the city at 4K output (FSR 3.1 at Performance, so 1920x1088 rendered, ray tracing on,
+December 2026), VIctyx averaged about 53 to 54 fps; at FSR Quality (2560x1440 rendered), about 46.
 
 - **Draw sort** (`VICTYX_DRAW_SORT`). On this card the first draw after a pipeline change costs about three times as
   much as one that reuses the pipeline. Mesh draws whose order cannot show (a depth test that keeps the nearest pixel,
