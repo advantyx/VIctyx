@@ -15879,8 +15879,10 @@ impl<'a> Lower<'a> {
         if self.s.m.known_u32_max(off, 12) <= u32::MAX - shift_max {
             return biased;
         }
-        let wrapped = self.s.m.cmp(c, pred::IULT, biased, shift);
-        self.s.m.select(c, wrapped, off, biased)
+        // Where the sum passes 2^32 it wraps to below `off` (the shift is under 2^32), and
+        // only there: so the greater of the two, unsigned, is `off + shift` or `off` as asked,
+        // in two instructions rather than an add, a compare and a select.
+        self.s.op(c, "binary.i32", Attr::ReadNone, self.s.t.i32, 39, &[biased, off])
     }
 
     /// The byte offset `off` through a raw view that begins `shift` bytes

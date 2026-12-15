@@ -6017,10 +6017,12 @@ pub(super) mod gpu {
         }
         let small_umins = small_ops.iter().filter(|o| *o == "binary.i32").count();
         let dyn_umins = dyn_ops.iter().filter(|o| *o == "binary.i32").count();
+        // The dynamic offset keeps the UMin(0x7fffffc0) bound and its wrap check, which is
+        // `UMax(off + shift, off)`: two `binary.i32` calls the small constant one leaves out.
         assert_eq!(
             dyn_umins,
-            small_umins + 1,
-            "small constant offset must omit UMin(0x7fffffc0) while dynamic offset keeps it (small={small_umins}, dyn={dyn_umins})"
+            small_umins + 2,
+            "small constant offset must omit UMin(0x7fffffc0) and the UMax wrap while dynamic offset keeps them (small={small_umins}, dyn={dyn_umins})"
         );
     }
 
