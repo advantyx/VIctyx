@@ -1437,7 +1437,11 @@ pub extern "system" fn create_context(context: *mut *mut c_void, desc: *const u8
             let (fsr, code) = crate::fsr::create(library, desc);
             (Some(fsr), code)
         }
-        _ => (None, FFX_OK),
+        _ => {
+            // The upscaler is not FSR: a runtime kept for it is of no use.
+            crate::fsr::clear_cache();
+            (None, FFX_OK)
+        }
     };
     let ctx = Context {
         flags: read(desc, 0x10),

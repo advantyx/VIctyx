@@ -193,6 +193,38 @@ struct Runtime {
     library: ffx::Library,
     /// One caller at a time (`crate::ffx::Api`).
     context: Mutex<ffx::Context>,
+    /// What the context was made for. A kept runtime ([`CACHED`]) is taken
+    /// back only for the same.
+    identity: Identity,
+    /// Whether the next dispatch asks the runtime to reset: a runtime taken
+    /// back has none of the temporal history of the context it now serves.
+    reset_next: AtomicBool,
+}
+
+/// What an upscaler context was made for, to tell one from another: the
+/// runtime, the flags it was made with, the title's sizes and the headers'
+/// version.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    library: ffx::Library,
+    flags: u32,
+    max_render: [u32; 2],
+    max_upscale: [u32; 2],
+    version: Option<u32>,
+}
+
+/// One runtime kept across the title's frame resets, which destroy its
+/// context and make it again (after MrEikka/jaxe v2026.12.1x.1: making a new
+/// one costs the card a full set of resources, about 1.2 ms on an RX 9070
+/// XT). Taken back for a context of the same [`Identity`], else dropped.
+/// Its temporal history is lost, so the first dispatch after that asks the
+/// runtime to reset.
+static CACHED: Mutex<Option<Arc<Runtime>>> = Mutex::new(None);
+
+/// Frees the kept runtime (the title's upscaler is not FSR).
+pub(crate) fn clear_cache() {
+    let old = CACHED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    drop(old);
 }
 
 // SAFETY: the runtime's handle, used under its lock.
@@ -216,6 +248,18 @@ impl Drop for Runtime {
 /// The FSR side of a context the title made: the runtime's, if it made one.
 pub(crate) struct Context {
     runtime: Option<Arc<Runtime>>,
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        // The title destroyed its context: its runtime is kept for the next
+        // one of the same kind ([`CACHED`]); host lists that recorded a
+        // dispatch of it still hold their own shares.
+        if let Some(runtime) = self.runtime.take() {
+            let old = CACHED.lock().unwrap_or_else(|e| e.into_inner()).replace(runtime);
+            drop(old);
+        }
+    }
 }
 
 /// Since the start: contexts made and destroyed, and refused.
@@ -288,6 +332,28 @@ pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
     let Some(api) = ffx::api(library) else { return refused("no FidelityFX runtime", ffx::ERROR) };
     let Some(mut backend) = ffx::backend() else { return refused("no host device", ffx::ERROR) };
     let version = title_version(desc);
+    let flags = if library == ffx::Library::Amd && without_auto_exposure() {
+        title.flags & !AUTO_EXPOSURE
+    } else {
+        title.flags
+    };
+    // A runtime kept from an earlier context of the same kind (the title
+    // destroys and makes its context again at every frame reset).
+    let identity = Identity { library, flags, max_render: title.max_render, max_upscale: title.max_upscale, version };
+    {
+        let mut cache = CACHED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(runtime) = cache.take() {
+            if runtime.identity == identity {
+                tracing::info!(
+                    "{name}: the title's upscaler context made again: the runtime of the earlier one is taken back (its temporal \
+                     history is gone, so the first dispatch resets it)"
+                );
+                runtime.reset_next.store(true, Relaxed);
+                return (Context { runtime: Some(runtime) }, ffx::OK);
+            }
+            drop(runtime);
+        }
+    }
     let mut version_desc = UpscaleVersion { header: Header::new(ffx::CREATE_UPSCALE_VERSION), version: version.unwrap_or(0) };
     let mut override_desc = std::env::var("VICTYX_FSR_VERSION")
         .ok()
@@ -323,11 +389,7 @@ pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
     }
     let mut create = CreateUpscale {
         header: Header { kind: ffx::CREATE_UPSCALE, next: &mut backend.header },
-        flags: if library == ffx::Library::Amd && without_auto_exposure() {
-            title.flags & !AUTO_EXPOSURE
-        } else {
-            title.flags
-        },
+        flags,
         max_render: title.max_render,
         max_upscale: title.max_upscale,
         message: Some(message as Message),
@@ -366,7 +428,7 @@ pub(crate) fn create(library: ffx::Library, desc: *const u8) -> (Context, u32) {
         "{name}: the title's upscaler context made"
     );
     *RUNNING[library as usize].lock().unwrap_or_else(|e| e.into_inner()) = running;
-    (Context { runtime: Some(Arc::new(Runtime { library, context: Mutex::new(context) })) }, ffx::OK)
+    (Context { runtime: Some(Arc::new(Runtime { library, context: Mutex::new(context), identity, reset_next: AtomicBool::new(false) })) }, ffx::OK)
 }
 
 /// `ffxQuery` on an FSR context: the jitter phase count, jitter offset and
@@ -482,6 +544,11 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             let mut d = title;
             d.header.next = std::ptr::null_mut();
             d.command_list = list.list.as_raw();
+            // A runtime taken back from an earlier context has no temporal
+            // history: its first dispatch resets it.
+            if runtime.reset_next.swap(false, Relaxed) {
+                d.reset = 1;
+            }
             for (i, resource) in d.resources.iter_mut().enumerate() {
                 let stated = if moved.iter().any(|m| m.0 == i) { needs(i) } else { title.resources[i].state };
                 *resource = match host[i] {
