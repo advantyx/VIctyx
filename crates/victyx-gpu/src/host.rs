@@ -5603,6 +5603,14 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
 
 /// Places of a list's `held_lately` and `read_lately`.
 const HELD_LATELY: usize = 64;
+/// Places of a list's `kept_lately` and `bound_lately`.
+const KEPT_LATELY: usize = 32;
+
+/// The place in `kept_lately` or `bound_lately` of an object at `id`: COM objects are at least
+/// 32 bytes apart.
+fn lately_place(id: usize) -> usize {
+    (id >> 5) % KEPT_LATELY
+}
 const READ_LATELY: usize = 16;
 
 /// What [`HostList::uses`] keeps of a read of the texture at `copy` in the states `wanted`,
@@ -5635,6 +5643,15 @@ pub(crate) struct HostList {
     /// them returns with no lock. Written with `deferred` locked, and
     /// emptied with it ([`HostList::clear`]), so a copy found here is held.
     held_lately: [std::sync::atomic::AtomicUsize; HELD_LATELY],
+    /// Objects the list keeps (`Deferred::kept_ids`), each at the place its address falls on, 0
+    /// for none: [`HostList::keep`] of one of them returns with no lock. Written with `deferred`
+    /// locked after the object is kept, emptied with it ([`HostList::clear`]). After
+    /// motherforge/mothercore 866e5bd.
+    kept_lately: [std::sync::atomic::AtomicUsize; KEPT_LATELY],
+    /// Pipelines kept and bound on the list (`Deferred::bound_pipelines`), as `kept_lately`:
+    /// [`HostList::keep_pipeline`] of one of them with its root signature in `kept_lately`
+    /// returns with no lock.
+    bound_lately: [std::sync::atomic::AtomicUsize; KEPT_LATELY],
     /// The list's last reads of textures ([`read_word`]), each at the place its texture's
     /// address falls on, 0 for none: while one stands, the same read again changes nothing
     /// in `named`, and [`HostList::uses`] returns with no lock. Any other use of a texture
@@ -6879,6 +6896,21 @@ impl<T> Spare<T> {
         Some(self.kept.remove(at).0)
     }
 
+    /// A kept thing of at least `size` bytes, the smallest such, and its size: a buffer kept for
+    /// a big ask does not go to a small one.
+    fn take_at_least(&mut self, size: u64) -> Option<(T, u64)> {
+        let at = self
+            .kept
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, s))| *s >= size)
+            .min_by_key(|(_, (_, s))| *s)
+            .map(|(i, _)| i)?;
+        let (thing, kept) = self.kept.remove(at);
+        self.bytes -= kept;
+        Some((thing, kept))
+    }
+
     /// Keeps `thing` (`size` bytes) unless that takes the kept bytes past
     /// `most`: then it comes back.
     fn give(&mut self, thing: T, size: u64, most: u64) -> Option<T> {
@@ -6893,6 +6925,52 @@ impl<T> Spare<T> {
 
 /// Scratch chunks no list holds.
 static SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
+
+/// The size of one list-constants buffer ([`HostList::card_constants_at`]).
+const CARD_CONSTANTS_SIZE: u64 = 1 << 20;
+/// The most bytes of list-constant buffers kept while no list holds them.
+const CONST_SPARE_MOST: u64 = 32 << 20;
+/// List-constant buffers no list holds: a list gives its buffer back when it is cleared (every
+/// submission of it has run, so nothing reads it), and the next list to ask takes one instead of
+/// making its own. The lists' buffers together then stay near what is in flight, not one per list
+/// that ever asked. After rick's change in motherforge/mothercore (4e6f5f3).
+static CONST_SPARE: Mutex<Spare<ID3D12Resource>> = Mutex::new(Spare::new());
+/// The most bytes of indirect-argument buffers kept while no list holds them.
+const INDIRECT_SPARE_MOST: u64 = 64 << 20;
+/// Indirect-argument buffers no list holds, given back at a list's clear as [`CONST_SPARE`]'s
+/// are ([`HostList::indirect_scratch`]).
+static INDIRECT_SPARE: Mutex<Spare<ID3D12Resource>> = Mutex::new(Spare::new());
+
+/// Puts `buffer` (`size` bytes) back among `spare`'s, released outside the lock past `most`.
+fn give_spare(spare: &Mutex<Spare<ID3D12Resource>>, buffer: ID3D12Resource, size: u64, most: u64) {
+    let released = spare.lock().unwrap_or_else(|e| e.into_inner()).give(buffer, size, most);
+    drop(released);
+}
+
+#[cfg(test)]
+mod spare_tests {
+    use super::Spare;
+
+    #[test]
+    fn take_at_least_takes_the_smallest_that_fits() {
+        let mut spare: Spare<u32> = Spare::new();
+        assert!(spare.give(1, 64, 1024).is_none());
+        assert!(spare.give(2, 256, 1024).is_none());
+        assert!(spare.give(3, 128, 1024).is_none());
+        assert_eq!(spare.take_at_least(100), Some((3, 128)));
+        assert_eq!(spare.take_at_least(100), Some((2, 256)));
+        assert_eq!(spare.take_at_least(100), None);
+        assert_eq!(spare.take(64), Some(1));
+        assert_eq!(spare.bytes, 0);
+    }
+
+    #[test]
+    fn give_past_the_most_comes_back() {
+        let mut spare: Spare<u32> = Spare::new();
+        assert!(spare.give(1, 10, 10).is_none());
+        assert_eq!(spare.give(2, 1, 10), Some(2));
+    }
+}
 
 /// A scratch chunk of `size` bytes: one kept ([`SPARE`]) or a new one.
 fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
@@ -10854,6 +10932,8 @@ impl Host {
                 kind,
                 deferred: Mutex::default(),
                 held_lately: [const { std::sync::atomic::AtomicUsize::new(0) }; HELD_LATELY],
+                kept_lately: [const { std::sync::atomic::AtomicUsize::new(0) }; KEPT_LATELY],
+                bound_lately: [const { std::sync::atomic::AtomicUsize::new(0) }; KEPT_LATELY],
                 read_lately: [const { std::sync::atomic::AtomicU64::new(0) }; READ_LATELY],
                 scratch: Mutex::default(),
                 named: Mutex::default(),
@@ -15849,6 +15929,9 @@ impl HostList {
             for held in &self.held_lately {
                 held.store(0, Ordering::Relaxed);
             }
+            for kept in self.kept_lately.iter().chain(&self.bound_lately) {
+                kept.store(0, Ordering::Relaxed);
+            }
         }
         #[cfg(feature = "diagnostics")]
         crate::texlevels::reset(std::ptr::from_ref(self) as usize);
@@ -15876,10 +15959,15 @@ impl HostList {
         self.rt_write.store(false, Ordering::Relaxed);
         self.repeat.store(0, Ordering::Relaxed);
         self.hudless.store(0, Ordering::Relaxed);
-        if let Some(c) = self.card_constants.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            // Every submission of the list has run: the buffer is free, and
-            // in the common state again.
-            (c.1, c.2) = (0, false);
+        let constants = self.card_constants.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((buffer, _, _)) = constants {
+            // Every submission of the list has run: the buffer is free for the next list to ask,
+            // and in the common state again.
+            give_spare(&CONST_SPARE, buffer, CARD_CONSTANTS_SIZE, CONST_SPARE_MOST);
+        }
+        let indirect = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((buffer, cap)) = indirect {
+            give_spare(&INDIRECT_SPARE, buffer, cap, INDIRECT_SPARE_MOST);
         }
         self.notes.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.pix_depth.store(0, Ordering::Relaxed);
@@ -16829,7 +16917,7 @@ impl HostList {
         len: u64,
         end: u64,
     ) -> Option<(ID3D12Resource, u64)> {
-        const SIZE: u64 = 1 << 20;
+        const SIZE: u64 = CARD_CONSTANTS_SIZE;
         let host = host()?;
         let offset = shadow.offset_in(address)?;
         if len == 0 || shadow.left(address) < len {
@@ -16844,7 +16932,11 @@ impl HostList {
         let room = len.max(end).next_multiple_of(256);
         let mut c = self.card_constants.lock().unwrap_or_else(|e| e.into_inner());
         if c.is_none() {
-            let buffer = host.uav_buffer(Pool::Bind, SIZE)?;
+            let spare = CONST_SPARE.lock().unwrap_or_else(|e| e.into_inner()).take(SIZE);
+            let buffer = match spare {
+                Some(buffer) => buffer,
+                None => host.uav_buffer(Pool::Bind, SIZE)?,
+            };
             name(&buffer, || "list constants on the card".into());
             *c = Some((buffer, 0, false));
         }
@@ -17350,19 +17442,28 @@ impl HostList {
             .saturating_mul(2)
             .max(needed)
             .next_multiple_of(64 << 10);
-        // A piece of a heap of ours (`crate::heaps`): a clamp writes a place
-        // of it before the execution it is for fetches there.
-        let host = host()?;
-        let buffer = crate::heaps::buffer(
-            &host.device,
-            crate::heaps::Kind::Card,
-            Pool::Bind,
-            alloc,
-            D3D12_RESOURCE_STATE_COMMON,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-        )
-        .or_else(|| host.uav_buffer(Pool::Bind, alloc))?;
-        name(&buffer, || format!("indirect arguments {alloc:#x}"));
+        // A buffer another list finished with, big enough for this one: sparing the allocation,
+        // which the first clamp of a recording would otherwise pay again.
+        let pooled = INDIRECT_SPARE.lock().unwrap_or_else(|e| e.into_inner()).take_at_least(needed);
+        let (buffer, alloc) = match pooled {
+            Some(pooled) => pooled,
+            None => {
+                // A piece of a heap of ours (`crate::heaps`): a clamp writes a place
+                // of it before the execution it is for fetches there.
+                let host = host()?;
+                let buffer = crate::heaps::buffer(
+                    &host.device,
+                    crate::heaps::Kind::Card,
+                    Pool::Bind,
+                    alloc,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                )
+                .or_else(|| host.uav_buffer(Pool::Bind, alloc))?;
+                name(&buffer, || format!("indirect arguments {alloc:#x}"));
+                (buffer, alloc)
+            }
+        };
         let old = slot.replace((buffer.clone(), alloc));
         drop(slot);
         if let Some((old_buf, _)) = old {
@@ -17482,14 +17583,20 @@ impl HostList {
 
     /// Keeps `object` alive until the list is reset.
     pub(crate) fn keep(&self, object: &impl Interface) {
+        let id = object.as_raw() as usize;
+        let lately = &self.kept_lately[lately_place(id)];
+        if lately.load(Ordering::Acquire) == id {
+            return;
+        }
         let mut deferred = self.deferred();
         // Once per list: a pipeline and its root signature are named at
         // every change of pipeline, and one hold keeps them.
-        if deferred.kept_ids.insert(object.as_raw() as usize)
+        if deferred.kept_ids.insert(id)
             && let Ok(object) = object.cast::<windows::core::IUnknown>()
         {
             deferred.kept.push(object);
         }
+        lately.store(id, Ordering::Release);
     }
 
     /// Keeps `pso` and `root` alive until the list is reset under one lock on
@@ -17503,6 +17610,12 @@ impl HostList {
     pub(crate) fn keep_pipeline(&self, pso: &impl Interface, root: &impl Interface) -> bool {
         let pso_id = pso.as_raw() as usize;
         let root_id = root.as_raw() as usize;
+        // Both kept and the pipeline bound before on this list: nothing to do, and no lock.
+        let bound = &self.bound_lately[lately_place(pso_id)];
+        let root_kept = &self.kept_lately[lately_place(root_id)];
+        if bound.load(Ordering::Acquire) == pso_id && root_kept.load(Ordering::Acquire) == root_id {
+            return false;
+        }
         let mut deferred = self.deferred();
         if deferred.kept_ids.insert(pso_id)
             && let Ok(object) = pso.cast::<windows::core::IUnknown>()
@@ -17514,7 +17627,11 @@ impl HostList {
         {
             deferred.kept.push(object);
         }
-        deferred.bound_pipelines.insert(pso_id)
+        let first = deferred.bound_pipelines.insert(pso_id);
+        root_kept.store(root_id, Ordering::Release);
+        self.kept_lately[lately_place(pso_id)].store(pso_id, Ordering::Release);
+        bound.store(pso_id, Ordering::Release);
+        first
     }
 
     #[cfg(test)]
@@ -27408,6 +27525,8 @@ pub(crate) mod pix_test_support {
             kind: crate::allocators::DIRECT,
             deferred: Mutex::default(),
             held_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
+            kept_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
+            bound_lately: std::array::from_fn(|_| std::sync::atomic::AtomicUsize::new(0)),
             read_lately: std::array::from_fn(|_| std::sync::atomic::AtomicU64::new(0)),
             scratch: Mutex::default(),
             named: Mutex::default(),

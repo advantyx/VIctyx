@@ -40,7 +40,8 @@ Written anew for VIctyx unless the source file says it is ported:
 - **larp-more-better:** the game's counter loops as single locked adds, more batch contexts for its parallel loops,
   shadow draws that wait for their shader.
 - **motherforge/mothercore** and **larpcity/larpcity-neo:** fewer locks and barriers where command lists and texture
-  slots are made.
+  slots are made; objects and pipelines a command list already keeps found without a lock; and, by rick, the lists'
+  constants and indirect-argument buffers handed on to the next list instead of kept by each.
 - **recompdev/tequila:** faster loads in shadow rays, and rules for CPUs with fast and slow cores.
 - **RicerBoy/DropItLikeItsHot:** the culling passes that must never be skipped, and buffers sent up again as one snapshot with their check.
 - **BosequiousBohai/Native-Runtime-AMD:** frames shown from a graphics queue of their own, lane masks simplified by the program's own branches, and the game
