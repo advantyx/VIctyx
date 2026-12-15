@@ -8,9 +8,9 @@
 //! key on the variables of the translation (`victyx_shader::SWITCHES`, `VICTYX_LOOP_GUARD`
 //! among them), key on what a strict run really runs with.
 //!
-//! What is left as it is: `VICTYX_DROP_UNBUILT_RT` (a dispatch over a ray-tracing top level not
-//! built yet is left out on AMD cards, where tracing the empty one loses the device; the log
-//! counts them).
+//! `VICTYX_DROP_UNBUILT_RT=0` too: a dispatch over a ray-tracing top level not built yet is
+//! traced over the empty one, also on AMD cards, where that has lost the device before (it did
+//! not happen once in a strict cold start of the opening); set it to `1` by hand to keep the guard.
 
 use std::ffi::OsString;
 
@@ -23,12 +23,14 @@ pub const NAME: &str = "VICTYX_STRICT";
 /// - `VICTYX_PRESENT_WAIT`: a present waits for the waits of what its queue holds, and does
 ///   not run it past them before they are met (up to a limit, then counted).
 /// - `VICTYX_FIRST_ENTRY_WALK_HOLD`: no hold of the ray-traced passes at a first world entry.
+/// - `VICTYX_DROP_UNBUILT_RT`: no dispatch over a top level not built yet is left out.
 /// - `VICTYX_LOOP_GUARD`: loops are translated with no iteration limit (and no code that
 ///   leaves them at it).
 pub const IMPLIES: &[(&str, &str)] = &[
     ("VICTYX_PIPELINE_WAIT_ALL", "1"),
     ("VICTYX_PRESENT_WAIT", "1"),
     ("VICTYX_FIRST_ENTRY_WALK_HOLD", "0"),
+    ("VICTYX_DROP_UNBUILT_RT", "0"),
     ("VICTYX_LOOP_GUARD", "0"),
 ];
 
@@ -63,7 +65,7 @@ pub fn apply() -> bool {
     tracing::info!(
         set = ?set.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>(),
         kept = ?kept,
-        "strict: VICTYX_STRICT is on: the engine waits for pipelines and for presents' waits, holds no first-entry walk, and translates loops with no iteration limit; the frame-rate line's strict counters say what was still left out"
+        "strict: VICTYX_STRICT is on: the engine waits for pipelines and for presents' waits, holds no first-entry walk, leaves out no ray tracing over a top level not built yet, and translates loops with no iteration limit; the frame-rate line's strict counters say what was still left out"
     );
     true
 }

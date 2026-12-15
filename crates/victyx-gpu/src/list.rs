@@ -3031,9 +3031,10 @@ mod state {
         super::maybe_cut(this, super::list_cut_mesh());
         super::with_state_quiet(this, |list, s| s.dispatch_mesh(list, x));
     }
-    /// `DispatchMeshX(x, flags, indirect arguments, payload)`.
-    /// shortcut: dispatches whose group count is in GPU memory (indirect)
-    /// are dropped; make them ExecuteIndirect when the title uses them.
+    /// `DispatchMeshX(x, flags, indirect arguments, payload)`. One whose group counts are in
+    /// GPU memory (`indirect`, the title address of one x, y, z record of 12 bytes) is run as
+    /// the host's indirect execution of one mesh record, as an `ExecuteIndirect` of the title's
+    /// mesh signature is; it is dropped, and counted, only where that cannot run.
     pub(super) extern "system" fn dispatch_mesh_x(
         this: This,
         x: u32,
@@ -3044,9 +3045,21 @@ mod state {
         let _zone = victyx_tracy::zone_fine!("list: mesh dispatch");
         super::count_draw();
         if indirect != 0 {
-            super::count_indirect_dropped(false);
-            static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!("mesh dispatches: an indirect one dropped (said once)"));
+            const MESH: u32 = 10;
+            const RECORD: u32 = 12;
+            super::maybe_cut(this, super::list_cut_mesh());
+            let mut outcome = crate::draw::Prepare::Dropped;
+            super::with_state_quiet(this, |list, s| {
+                outcome = s.execute_indirect(list, (MESH, RECORD, 1), indirect, None);
+                if outcome != crate::draw::Prepare::MaskedOut {
+                    s.queried(list, outcome == crate::draw::Prepare::Ready);
+                }
+            });
+            if outcome == crate::draw::Prepare::Dropped {
+                super::count_indirect_dropped(false);
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| tracing::warn!(address = format!("{indirect:#x}"), "mesh dispatches: an indirect one could not run on the host and was dropped (said once)"));
+            }
             return;
         }
         super::maybe_cut(this, super::list_cut_mesh());
