@@ -258,4 +258,10 @@
     // this program's group grid, one host wave's tiles of one list, differing from frame to
     // frame. Under vkd3d-proton the same form lost none.
     (0x1aa2_47ed_3653_b616, Rule::LocalWaves),
+    // CS_RTConstantCostShadowsTileClassificationNormalCones (15 x 9 groups over the 120 x 68
+    // grid of 16 x 16-pixel tiles: one 64-lane console wave an 8 x 8 block of tiles, no LDS, no
+    // console barrier). Without a rule it becomes approximate local waves on hosts of 32-lane
+    // waves, and 16 x 16-pixel blocks stand in the shadows of local lights. WaveWide would
+    // exchange at 115 barriers, 108 of them in loops; a lane pair needs none.
+    (0x2620_6188_6907_2a85, Rule::LanePairs),
 ]

@@ -124,6 +124,13 @@
 
 #include "view_heap_layout.hlsli"
 
+// Every ray of this program is traced with all geometry opaque (RAY_FLAG_FORCE_OPAQUE in place of
+// FORCE_NON_OPAQUE): the hardware walk ends without a candidate given back to the program, so its candidate
+// body never runs. Non-opaque candidates walked by the program hung an RTX 4080 (DEVICE_HUNG) where the
+// programs that force opaque never did.
+uint force_opaque(uint f) { return (f & ~2u) | 1u; }
+
+
 static uint _768;
 static bool _40282;
 
@@ -1007,8 +1014,8 @@ void comp_main()
                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                             {
                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                                RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
-                                                rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, _975, rq_ray);
+                                                RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
+                                                rq.TraceRayInline(scene0, force_opaque(RAY_FLAG_CULL_BACK_FACING_TRIANGLES) | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, _975, rq_ray);
                                                 while (rq.Proceed())
                                                 {
                                                     // The title's stop (console 0x1DFC, v_cmp_le_u32 s68, v36; s68 = cb +0x1AC, _1304): a lane whose count has
@@ -2864,8 +2871,8 @@ void comp_main()
                                                 if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                 {
                                                     RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                                    RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
-                                                    rq.TraceRayInline(scene1, RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, _975, rq_ray);
+                                                    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
+                                                    rq.TraceRayInline(scene1, force_opaque(RAY_FLAG_CULL_BACK_FACING_TRIANGLES) | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, _975, rq_ray);
                                                     while (rq.Proceed())
                                                     {
                                                         // The title's stop (console 0x540C, v_cmp_le_u32 s68, v34; s68 = cb +0x1AC, _1304): a lane whose count has
@@ -3767,8 +3774,8 @@ void comp_main()
                                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                             {
                                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                                                RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
-                                                                rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, _975, rq_ray);
+                                                                RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
+                                                                rq.TraceRayInline(scene0, force_opaque(RAY_FLAG_CULL_BACK_FACING_TRIANGLES) | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, _975, rq_ray);
                                                                 while (rq.Proceed())
                                                                 {
                                                                     // The title's stop (console 0x6A64, v_cmp_le_u32 s68, v34; s68 = cb +0x1AC, _1304): a lane whose count has
@@ -5604,8 +5611,8 @@ void comp_main()
                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                             {
                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                                RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
-                                                rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, _975, rq_ray);
+                                                RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
+                                                rq.TraceRayInline(scene0, force_opaque(RAY_FLAG_CULL_BACK_FACING_TRIANGLES) | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, _975, rq_ray);
                                                 while (rq.Proceed())
                                                 {
                                                     // The title's stop (console 0x347C, v_cmp_le_u32 s68, v35; s68 = cb +0x1AC, _1304): a lane whose count has
@@ -7382,8 +7389,8 @@ void comp_main()
                                                 if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                 {
                                                     RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                                    RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
-                                                    rq.TraceRayInline(scene1, RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, _975, rq_ray);
+                                                    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
+                                                    rq.TraceRayInline(scene1, force_opaque(RAY_FLAG_CULL_BACK_FACING_TRIANGLES) | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, _975, rq_ray);
                                                     while (rq.Proceed())
                                                     {
                                                         // The title's stop (console 0x88CC, v_cmp_le_u32 s68, v33; s68 = cb +0x1AC, _1304): a lane whose count has
@@ -8211,8 +8218,8 @@ void comp_main()
                                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                             {
                                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                                                RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
-                                                                rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, _975, rq_ray);
+                                                                RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
+                                                                rq.TraceRayInline(scene0, force_opaque(RAY_FLAG_CULL_BACK_FACING_TRIANGLES) | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, _975, rq_ray);
                                                                 while (rq.Proceed())
                                                                 {
                                                                     // The title's stop (console 0x9E2C, v_cmp_le_u32 s68, v33; s68 = cb +0x1AC, _1304): a lane whose count has
@@ -11094,8 +11101,8 @@ void comp_main()
                                                 if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                 {
                                                     RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
-                                                    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
-                                                    rq.TraceRayInline(scene2, RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 255u, rq_ray);
+                                                    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
+                                                    rq.TraceRayInline(scene2, force_opaque(RAY_FLAG_FORCE_NON_OPAQUE) | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES, 255u, rq_ray);
                                                     while (rq.Proceed())
                                                     {
                                                         // The title's stop (console 0xCA4C, v_cmp_le_u32 s68, v26; s68 = cb +0x1AC, _1304): a lane whose count has
@@ -11582,8 +11589,17 @@ void comp_main()
                             precise float _37188 = 2047.0f * _37187;
                             float _37193 = asfloat(_31336);
                             precise float _37194 = 2047.0f * _37193;
+                            uint _37202 = _31954 & 2147483647u;
+                            uint _37203 = _37202 - 939524096u;
+                            uint _37209 = ((_37203 + 4095u) + ((_37203 >> 13u) & 1u)) >> 13u;
+                            uint _37215 = _37202 >> 23u;
+                            uint _37216 = 126u - _37215;
+                            uint _37219 = (_37216 > 31u) ? 31u : _37216;
+                            uint _37223 = (_37215 == 0u) ? 0u : ((_37202 & 8388607u) | 8388608u);
+                            uint _37224 = _37223 >> _37219;
+                            uint _37225 = _37219 - 1u;
                             uint _37275 = 1023u & _31333;
-                            uint _37291 = (((uint((_37193 == 0.0f) ? 0.0f : _37194) << 16u) | (_31331 << 27u)) | ((0u != _37091) ? 32768u : 0u)) | (32767u & ((_37088 & 4294901760u) | (uint(asuint16(float16_t(asfloat(_31954)))) & 65535u)));
+                            uint _37291 = (((uint((_37193 == 0.0f) ? 0.0f : _37194) << 16u) | (_31331 << 27u)) | ((0u != _37091) ? 32768u : 0u)) | (32767u & ((_37088 & 4294901760u) | ((((_37202 > 2139095040u) ? (((_37202 >> 13u) & 1023u) | 32256u) : ((_37202 < 947912704u) ? (_37224 + (((_37223 >> _37225) & 1u) & (uint((_37223 & ((1u << _37225) - 1u)) != 0u) | (_37224 & 1u)))) : ((_37202 == 2139095040u) ? 31744u : ((_37209 >= 31744u) ? 31744u : _37209)))) | ((_31954 >> 16u) & 32768u)) & 65535u)));
                             uint _37300 = min(asuint(asfloat(table_lists.Load<uint>((_37174 >> 2u) * 4 + 0))), NULL_SLOT);
                             heap_RWBuffer_float4(_37300)[min(_37183, 134217727u)] = asfloat(_37291).xxxx;
                             heap_RWBuffer_float4(_37300)[min((1u + _37183), 134217727u)] = asfloat(((130048u & (_31344 << 10u)) | (_31335 << 17u)) | _37275).xxxx;

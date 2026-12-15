@@ -187,6 +187,14 @@ pub fn run(
         s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
     });
     victyx_shader::emit::set_host_nvidia(nvidia);
+    // `VICTYX_HOST_INTEL=1`: translate as for an Intel card (under Windows its forms are on,
+    // `victyx_shader::emit::intel_forms`, and `VICTYX_NO_LIVE_QUADS` takes its default there).
+    if std::env::var("VICTYX_HOST_INTEL").ok().is_some_and(|v| {
+        let s = v.trim();
+        s == "1" || s.eq_ignore_ascii_case("on") || s.eq_ignore_ascii_case("true")
+    }) {
+        victyx_shader::emit::set_host_intel(true);
+    }
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;
@@ -480,7 +488,10 @@ fn translate_program(
             if let (Some(r), Some(i), Some(s)) = (res, raised, structured) {
                 let label = || format!("{} {:?}", example(), p.stage);
                 *counter(t, p.stage, 0) += 1;
-                match emit::emit(container, p, &program, &s, &i, &r) {
+                // A replacement's code reads the table constant views through the lists.
+                let replaces = shader_replace::stage_name(p.stage).is_some_and(|stage| shader_replace::has(hash, stage));
+                let translated = || emit::emit(container, p, &program, &s, &i, &r);
+                match if replaces { emit::with_lists(translated) } else { translated() } {
                     Ok(mut shader) => {
                         *counter(t, p.stage, 1) += 1;
                         emitted = true;
@@ -574,6 +585,13 @@ fn check(
             "{}  takes as a view's slot alone the table entries (table, entry) {:?}",
             label(),
             shader.slot_views
+        ));
+    }
+    if t.list && !shader.direct_constants.is_empty() {
+        t.lines.push(format!(
+            "{}  reads through root views the table constant views (root parameter, entry, bytes) {:?}",
+            label(),
+            shader.direct_constants.iter().map(|d| (d.table_param, d.entry, d.end)).collect::<Vec<_>>()
         ));
     }
     if t.list && shader.root_srvs.contains(&emit::SLOT_SHIFTS) {

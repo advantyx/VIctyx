@@ -332,12 +332,39 @@ namespace VIctyx
 
         static string Shortcut(Environment.SpecialFolder where) { return IOPath.Combine(Environment.GetFolderPath(where), "VIctyx.lnk"); }
 
-        static object Call(object on, string name, BindingFlags how, params object[] with) { return on.GetType().InvokeMember(name, how, null, on, with); }
-
-        // Windows' own shortcut object for the file `at`.
-        static object Link(string at)
+        // Windows' own shortcut object (IShellLinkW, its methods in the order Windows lists them).
+        [ComImport, Guid("00021401-0000-0000-C000-000000000046")] class ShellLink { }
+        [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IShellLink
         {
-            return Call(Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")), "CreateShortcut", BindingFlags.InvokeMethod, at);
+            void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder file, int size, IntPtr found, uint flags);
+            void GetIDList(out IntPtr list);
+            void SetIDList(IntPtr list);
+            void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder text, int size);
+            void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+            void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder dir, int size);
+            void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string dir);
+            void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder args, int size);
+            void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string args);
+            void GetHotkey(out short key);
+            void SetHotkey(short key);
+            void GetShowCmd(out int how);
+            void SetShowCmd(int how);
+            void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder file, int size, out int index);
+            void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string file, int index);
+            void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string file, uint reserved);
+            void Resolve(IntPtr window, uint flags);
+            void SetPath([MarshalAs(UnmanagedType.LPWStr)] string file);
+        }
+
+        // The program the shortcut file `at` starts.
+        static string LinkTarget(string at)
+        {
+            var link = new ShellLink();
+            ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Load(at, 0);
+            var to = new System.Text.StringBuilder(1024);
+            ((IShellLink)link).GetPath(to, to.Capacity, IntPtr.Zero, 0);
+            return to.ToString();
         }
 
         static void MakeLink(Environment.SpecialFolder where, string exe)
@@ -345,10 +372,10 @@ namespace VIctyx
             // (A folder a policy protects: the program is in place all the same.)
             try
             {
-                var link = Link(Shortcut(where));
-                Call(link, "TargetPath", BindingFlags.SetProperty, exe);
-                Call(link, "WorkingDirectory", BindingFlags.SetProperty, IOPath.GetDirectoryName(exe));
-                Call(link, "Save", BindingFlags.InvokeMethod);
+                var link = new ShellLink();
+                ((IShellLink)link).SetPath(exe);
+                ((IShellLink)link).SetWorkingDirectory(IOPath.GetDirectoryName(exe));
+                ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(Shortcut(where), true);
             }
             catch (Exception) { }
         }
@@ -385,7 +412,7 @@ namespace VIctyx
                 try
                 {
                     var at = Shortcut(where);
-                    if (File.Exists(at) && exe.Equals((string)Call(Link(at), "TargetPath", BindingFlags.GetProperty), StringComparison.OrdinalIgnoreCase)) File.Delete(at);
+                    if (File.Exists(at) && exe.Equals(LinkTarget(at), StringComparison.OrdinalIgnoreCase)) File.Delete(at);
                 }
                 catch (Exception) { }
             if (Known().Equals(root, StringComparison.OrdinalIgnoreCase)) Registry.CurrentUser.DeleteSubKey(AppKey, false);

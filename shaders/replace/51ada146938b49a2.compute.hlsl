@@ -15,13 +15,13 @@
 // The reading of the sites:
 //
 // # Query sites: 51ada146938b49a2 (RaytraceShadows_Shared) [V unless marked]
-// Offsets are the console program's. Branch targets are offset + 4 + 4 · simm16. Wave32, 32-bit node
+// Offsets are the console program's. Branch targets are offset + 4 + 4 Â· simm16. Wave32, 32-bit node
 // tests (top level walked by the wave, bottom level per lane), three sites, no candidate body. Accepted:
 // `RT-HOST 51ada146938b49a2: 3 sites as host ray queries, in place of the walks`.
 //
 // ## The program
 // Per thread one shadow ray: origin v4-v6, direction v8-v10 = -(CB +0x110) of the constant buffer at table +0 (0x5f8-0x614),
-// the same in every lane; t max the input SGPR s8 as a float (0x5ec) [I: a root constant]; t min v7 = 0.01 · v7
+// the same in every lane; t max the input SGPR s8 as a float (0x5ec) [I: a root constant]; t min v7 = 0.01 Â· v7
 // (0x5e4), written by no walk. The lanes with v13 == -1 (v9 < 1.0, 0x5a0) and either v8 == -1 or s9 == 0 run no
 // walk (0x5ac-0x5d0). The input SGPR s9 (0x5b0, 0x5bc, 0x5f0, 0x61c) chooses:
 // - s9 != 0: site 1 against the first structure; then, on its lanes with no committed triangle (v14 == 0, 0x121c)
@@ -409,8 +409,6 @@ void comp_main()
                 uint _1131 = min(_1130, NULL_SLOT);
                 uint _1140 = asuint(asfloat(view_shifts.Load<uint>((min((min(_1130, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                 precise float _1141 = 0.00999999977648258209228515625f * _879;
-                // As #3586 does in the translator: a negative or -0 t min (h from the pixel's
-                // record) is undefined in TraceRayInline; clamp it to +0. NaN is kept, so the t min <= t max checks below still skip it.
                 float _1144 = (_1141 > 0.0f || isnan(_1141)) ? _1141 : 0.0f;
                 float _1145 = float(_113.x);
                 uint _1146 = 272u + _1140;

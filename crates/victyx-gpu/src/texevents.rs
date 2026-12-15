@@ -93,7 +93,7 @@
 //! held and installed under the lock afterwards, what was decided before
 //! decided again there ([`upload_then`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -420,11 +420,12 @@ const MIP_HANDLE: usize = 3;
 /// by the first that needs it ([`Hosted::texture`]): the texture thread,
 /// handed the event's upload at once, before it reads the bytes; or, if
 /// they come first, the drain that sends the upload or a bind or copy that
-/// makes a slot showing it. Nothing of the title's call needs it: the call
-/// writes a record, and the levels' footprints follow from the
-/// description. Placing a texture in a heap in the title's call took 3.5
-/// ms of a 20 ms stretch of the title's serial thread where many views
-/// were written (a kernel trace).
+/// makes a slot showing it. A mip handle's texture is made ahead too, once
+/// a copy into it is queued ([`Hosted::make_ahead`]). Nothing of the
+/// title's call needs it: the call writes a record, and the levels'
+/// footprints follow from the description. Placing a texture in a heap
+/// in the title's call took 3.5 ms of a 20 ms stretch of the title's
+/// serial thread where many views were written (a kernel trace).
 pub(crate) struct Hosted {
     /// The host's description of it.
     desc: D3D12_RESOURCE_DESC,
@@ -433,6 +434,12 @@ pub(crate) struct Hosted {
     /// The texture and its bytes on the card, once made; `None` inside:
     /// the host had no memory for it.
     made: OnceLock<Option<(ID3D12Resource, u64)>>,
+    /// What a make ahead of the first need gave ([`Hosted::make_ahead`]),
+    /// which [`Hosted::texture`] takes from here; `None` inside: the host
+    /// had no memory for it then, or the texture was needed first.
+    ahead: OnceLock<Option<(ID3D12Resource, u64)>>,
+    /// The heap the texture lies in once made ([`crate::texheap::heap_of`]).
+    heap: AtomicU64,
     /// The kind of event that made it (not [`AGAIN`]), or [`MIP_HANDLE`].
     kind: usize,
     /// It has had a drain: it is in the shader-read state.
@@ -462,10 +469,9 @@ pub(crate) struct Hosted {
     /// The view words of the event that described it ([`placed`]): the
     /// view made ahead when the texture is made.
     first_view: OnceLock<[u32; 10]>,
-    /// Diagnostics: the first title level from which every level's bytes
-    /// were there at its last read that went into a copy
-    /// (`crate::texlevels::NEVER_READ`, `NONE_THERE`), for `crate::texlevels`.
-    #[cfg(feature = "diagnostics")]
+    /// The first title level from which every level's bytes were there at
+    /// its last read that went into a copy ([`NEVER_READ`], [`NONE_THERE`]):
+    /// its views start there ([`shown_from`]).
     present: std::sync::atomic::AtomicU32,
 }
 // SAFETY: D3D12 resources are free-threaded.
@@ -493,9 +499,17 @@ static RETIRED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// ([`Maker`]), and those the host had no memory for; those made with
 /// another description than the one their footprints were worked out from
 /// (must be 0).
+#[cfg(feature = "diagnostics")]
+static MADE_BY: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+#[cfg(not(feature = "diagnostics"))]
 static MADE_BY: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 static NOT_MADE: AtomicU64 = AtomicU64::new(0);
 static MADE_UNLIKE: AtomicU64 = AtomicU64::new(0);
+/// Makes ahead ([`Hosted::make_ahead`]) the host had no memory for (left
+/// to the maker that needs the texture). Written by the one thread that
+/// makes ahead.
+#[cfg(feature = "diagnostics")]
+static AHEAD_FAILED: AtomicU64 = AtomicU64::new(0);
 
 /// Who needed a registry texture first and so made it.
 #[derive(Clone, Copy)]
@@ -507,6 +521,38 @@ pub(crate) enum Maker {
     Drain = 1,
     /// A bind or a copy that makes a slot showing it.
     Slot = 2,
+    /// The mip handles' copies ahead of a submission (`Host::mips_send`).
+    #[cfg(feature = "diagnostics")]
+    Handles = 3,
+    /// The mip handles' thread that makes the textures of queued copies
+    /// before the drain that sends them (`crate::mips`).
+    #[cfg(feature = "diagnostics")]
+    Ahead = 4,
+}
+
+/// One try at making a value ahead of the first that needs it: `make` runs
+/// unless a try was made before, or a maker that needs the value has asked
+/// already ([`ahead_or_now`]). What the cell holds then, and whether
+/// `make` ran.
+fn try_ahead<T>(ahead: &OnceLock<Option<T>>, make: impl FnOnce() -> Option<T>) -> (&Option<T>, bool) {
+    let mut ran = false;
+    let held = ahead.get_or_init(|| {
+        ran = true;
+        make()
+    });
+    (held, ran)
+}
+
+/// The value for a maker that needs it now: the one a try ahead left in
+/// `ahead`, else `make`'s. A try in the air is waited for, and none starts
+/// after this, so one value is never made twice; a try that gave nothing
+/// is no verdict, `make` runs all the same. With the value, whether it
+/// came from ahead.
+fn ahead_or_now<T: Clone>(ahead: &OnceLock<Option<T>>, make: impl FnOnce() -> Option<T>) -> (Option<T>, bool) {
+    match ahead.get_or_init(|| None) {
+        Some(value) => (Some(value.clone()), true),
+        None => (make(), false),
+    }
 }
 
 impl Hosted {
@@ -519,6 +565,8 @@ impl Hosted {
             desc,
             title: shape.desc,
             made: OnceLock::new(),
+            ahead: OnceLock::new(),
+            heap: AtomicU64::new(0),
             kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -528,8 +576,7 @@ impl Hosted {
             rest: SHADER_READ,
             viewed: Mutex::new(Vec::new()),
             first_view: OnceLock::new(),
-            #[cfg(feature = "diagnostics")]
-            present: std::sync::atomic::AtomicU32::new(crate::texlevels::NEVER_READ),
+            present: std::sync::atomic::AtomicU32::new(NEVER_READ),
         })
     }
 
@@ -547,6 +594,43 @@ impl Hosted {
         let mut hosted = Hosted::make(shape, MIP_HANDLE)?;
         hosted.rest = D3D12_RESOURCE_STATES(SHADER_READ.0 | D3D12_RESOURCE_STATE_COPY_SOURCE.0);
         Some(Arc::new(hosted))
+    }
+
+    /// One of the same description and resting state whose texture is
+    /// `texture` (`bytes` on the card, in the copy-destination state, with
+    /// nothing in it): what this one is moved into (`crate::mips`, "Heaps
+    /// emptied").
+    pub(crate) fn moved(&self, texture: ID3D12Resource, bytes: u64) -> Arc<Hosted> {
+        self.count_made(bytes, None);
+        Arc::new(Hosted {
+            desc: self.desc,
+            title: self.title,
+            heap: AtomicU64::new(crate::texheap::heap_of(&texture)),
+            made: OnceLock::from(Some((texture, bytes))),
+            ahead: OnceLock::new(),
+            kind: self.kind,
+            ready: AtomicBool::new(false),
+            sent: AtomicU64::new(0),
+            queued: Default::default(),
+            left: AtomicBool::new(false),
+            entries: Default::default(),
+            rest: self.rest,
+            viewed: Mutex::new(Vec::new()),
+            first_view: OnceLock::new(),
+            present: std::sync::atomic::AtomicU32::new(self.present.load(Relaxed)),
+        })
+    }
+
+    /// The heap its texture lies in ([`crate::texheap::heap_of`]); 0 while
+    /// it is not made.
+    pub(crate) fn heap(&self) -> u64 {
+        self.heap.load(Relaxed)
+    }
+
+    /// Whether what it holds is all there for a copy out of it: its first
+    /// copy is behind every list, and none is queued.
+    pub(crate) fn still(&self) -> bool {
+        self.copied_before_any_reader() && self.queued.load(Relaxed) == 0
     }
 
     /// The state each drain leaves it in ([`Hosted::rest`]).
@@ -567,56 +651,128 @@ impl Hosted {
         self.ready.store(true, Relaxed);
     }
 
-    /// Diagnostics: a read of `shape`'s levels at `address` for a copy into
-    /// it found `missing` bytes of them not there: the first level from
-    /// which all were there is noted ([`complete_from`]).
-    #[cfg(feature = "diagnostics")]
-    fn read_for_copy(&self, address: u64, shape: &Shape, missing: u64) {
+    /// A read of `shape`'s levels at `address` for a copy into it found
+    /// `missing` bytes of them not there: the first level from which all
+    /// were there is noted ([`complete_from`]). What was noted before.
+    fn read_for_copy(&self, address: u64, shape: &Shape, missing: u64) -> u32 {
         let present = if missing == 0 { shape.held } else { complete_from(address, shape) };
-        self.present.store(present, Relaxed);
+        self.present.swap(present, Relaxed)
     }
 
     /// The texture, made now if none needed it before (`by`: who asks; one
-    /// that asks while another makes it waits for that one's). `None`:
-    /// the host had no memory for it, and has none at any later ask.
+    /// that asks while another makes it waits for that one's, a make
+    /// ahead in the air too). `None`: the host had no memory for it, and
+    /// has none at any later ask.
     pub(crate) fn texture(&self, by: Maker) -> Option<&ID3D12Resource> {
+        self.texture_impl::<true>(by)
+    }
+
+    #[cfg(not(feature = "diagnostics"))]
+    pub(crate) fn texture_uncounted(&self) -> Option<&ID3D12Resource> {
+        self.texture_impl::<false>(Maker::Drain)
+    }
+
+    fn texture_impl<const COUNT_MAKER: bool>(&self, by: Maker) -> Option<&ID3D12Resource> {
         self.made
             .get_or_init(|| {
-                let _zone = victyx_tracy::zone!("texture events: a host texture for the placement");
-                let host = crate::host::host()?;
-                let Some(texture) = crate::resource::placed_host_texture(&self.title) else {
+                let (made, ahead) = ahead_or_now(&self.ahead, || {
+                    let _zone = victyx_tracy::zone!("texture events: a host texture for the placement");
+                    self.make_texture(crate::host::host()?)
+                });
+                let Some((texture, bytes)) = made else {
                     NOT_MADE.fetch_add(1, Relaxed);
                     return None;
                 };
-                // SAFETY: plain queries on a live resource and device.
-                let (made, bytes) = unsafe {
-                    let made = texture.GetDesc();
-                    (made, host.device.GetResourceAllocationInfo(0, &[made]).SizeInBytes)
+                // Counted before the cell has it, so a reader that finds it
+                // finds it counted.
+                let maker = if COUNT_MAKER {
+                    if ahead {
+                        #[cfg(feature = "diagnostics")]
+                        {
+                            Some(Maker::Ahead)
+                        }
+                        #[cfg(not(feature = "diagnostics"))]
+                        {
+                            None
+                        }
+                    } else {
+                        Some(by)
+                    }
+                } else {
+                    None
                 };
-                // What the footprints go by ([`footprints`]).
-                let d = &self.desc;
-                let unlike = (made.Dimension, made.Width, made.Height, made.DepthOrArraySize, made.MipLevels)
-                    != (d.Dimension, d.Width, d.Height, d.DepthOrArraySize, d.MipLevels)
-                    || (made.Format, made.SampleDesc.Count) != (d.Format, d.SampleDesc.Count);
-                if unlike && MADE_UNLIKE.fetch_add(1, Relaxed) == 0 {
-                    tracing::error!(
-                        ?made,
-                        described = ?d,
-                        "texture events: a host texture was made with another description than the one its levels' \
-                         footprints were worked out from (said once; counted)"
-                    );
-                }
-                ALIVE[0].fetch_add(1, Relaxed);
-                ALIVE[1].fetch_add(bytes, Relaxed);
-                let sized = &ALIVE_BY[size_class(bytes)];
-                sized[0].fetch_add(1, Relaxed);
-                sized[1].fetch_add(bytes, Relaxed);
-                MADE[self.kind].fetch_add(1, Relaxed);
-                MADE_BY[by as usize].fetch_add(1, Relaxed);
+                self.count_made(bytes, maker);
                 Some((texture, bytes))
             })
             .as_ref()
             .map(|(texture, _)| texture)
+    }
+
+    /// Makes its texture ahead of the first that needs it, on the mip
+    /// handles' thread (`crate::mips`), which holds no lock of theirs. One
+    /// that needs it meanwhile waits for this make instead of placing a
+    /// second texture ([`ahead_or_now`]); a make the host has no memory
+    /// for is left to that one, which asks again after the frame's trim
+    /// has freed card memory.
+    pub(crate) fn make_ahead(&self) {
+        if self.settled() {
+            return;
+        }
+        let Some(host) = crate::host::host() else { return };
+        let (made, ran) = try_ahead(&self.ahead, || {
+            let _zone = victyx_tracy::zone!("texture events: a host texture made ahead");
+            self.make_texture(host)
+        });
+        if made.is_some() {
+            // Published at once, so it is counted and retired as any other.
+            #[cfg(feature = "diagnostics")]
+            let _ = self.texture(Maker::Ahead);
+            #[cfg(not(feature = "diagnostics"))]
+            let _ = self.texture_uncounted();
+        } else if ran {
+            #[cfg(feature = "diagnostics")]
+            AHEAD_FAILED.fetch_add(1, Relaxed);
+        }
+    }
+
+    /// Places its host texture and gives its bytes on the card, counting
+    /// nothing but a texture made with another description than its own.
+    /// `None`: the host had no memory for it.
+    fn make_texture(&self, host: &crate::host::Host) -> Option<(ID3D12Resource, u64)> {
+        let texture = crate::resource::placed_host_texture(&self.title)?;
+        self.heap.store(crate::texheap::heap_of(&texture), Relaxed);
+        // SAFETY: plain queries on a live resource and device.
+        let (made, bytes) = unsafe {
+            let made = texture.GetDesc();
+            (made, host.device.GetResourceAllocationInfo(0, &[made]).SizeInBytes)
+        };
+        // What the footprints go by ([`footprints`]).
+        let d = &self.desc;
+        let unlike = (made.Dimension, made.Width, made.Height, made.DepthOrArraySize, made.MipLevels)
+            != (d.Dimension, d.Width, d.Height, d.DepthOrArraySize, d.MipLevels)
+            || (made.Format, made.SampleDesc.Count) != (d.Format, d.SampleDesc.Count);
+        if unlike && MADE_UNLIKE.fetch_add(1, Relaxed) == 0 {
+            tracing::error!(
+                ?made,
+                described = ?d,
+                "texture events: a host texture was made with another description than the one its levels' \
+                 footprints were worked out from (said once; counted)"
+            );
+        }
+        Some((texture, bytes))
+    }
+
+    /// Counts a texture of `bytes` made by `by` as alive and made.
+    fn count_made(&self, bytes: u64, by: Option<Maker>) {
+        ALIVE[0].fetch_add(1, Relaxed);
+        ALIVE[1].fetch_add(bytes, Relaxed);
+        let sized = &ALIVE_BY[size_class(bytes)];
+        sized[0].fetch_add(1, Relaxed);
+        sized[1].fetch_add(bytes, Relaxed);
+        MADE[self.kind].fetch_add(1, Relaxed);
+        if let Some(by) = by {
+            MADE_BY[by as usize].fetch_add(1, Relaxed);
+        }
     }
 
     /// The texture if it was made.
@@ -627,6 +783,12 @@ impl Hosted {
     /// Its bytes on the card, if it was made.
     pub(crate) fn bytes(&self) -> Option<u64> {
         self.made.get()?.as_ref().map(|(_, bytes)| *bytes)
+    }
+
+    /// Whether a maker settled it: its texture was made, or the host had
+    /// no memory for it.
+    pub(crate) fn settled(&self) -> bool {
+        self.made.get().is_some()
     }
 
     /// The host had no memory for it (it never will).
@@ -900,12 +1062,31 @@ struct Registry {
 impl Registry {
     /// The title slot at `handle` is made from `view` of the texture
     /// `found` has, or (none) shows no texture of the registry.
+    ///
+    /// A slot that showed the same address keeps its records, changed in
+    /// place: the title makes the same view again and again while its
+    /// texture's levels come and go. It goes to the end of the address's
+    /// slots all the same, the order a drain makes them in.
     fn show(&mut self, handle: u64, view: &View, found: &Found) {
-        self.forget_slot(handle);
-        let (Ok((hosted, _)), View::Placed(_, resource, desc)) = (&found.texture, view) else { return };
+        let (Ok((hosted, _)), View::Placed(_, resource, desc)) = (&found.texture, view) else {
+            self.forget_slot(handle);
+            return;
+        };
         let at = address(desc);
         let mut words = [0; 10];
         words.copy_from_slice(&desc[..10]);
+        if let Some(shown) = self.by_handle.get_mut(&handle).filter(|s| s.address == at)
+            && let Some(slots) = self.by_address.get_mut(&at)
+            && let Some(place) = slots.iter().position(|(h, _)| *h == handle)
+        {
+            self.lingering.remove(&handle);
+            shown.key = crate::resource::placed_desc_key(resource);
+            shown.view = words;
+            slots[place].1 = hosted.clone();
+            slots[place..].rotate_left(1);
+            return;
+        }
+        self.forget_slot(handle);
         self.by_handle.insert(handle, Shown { address: at, key: crate::resource::placed_desc_key(resource), view: words });
         self.by_address.entry(at).or_default().push((handle, hosted.clone()));
     }
@@ -1111,7 +1292,7 @@ fn read_late(late: &Late, by_drain: bool) {
     };
     let mut hash = None;
     let reader = if by_drain { Reader::Drain } else { Reader::Thread };
-    let (detiled, _missing) = with_runs(late.address, late.shape.size, &late.shape.runs, reader, |tiled| {
+    let (detiled, missing) = with_runs(late.address, late.shape.size, &late.shape.runs, reader, |tiled| {
         if check_on() {
             hash = Some(hash_runs(tiled, &late.shape.runs));
         }
@@ -1140,10 +1321,9 @@ fn read_late(late: &Late, by_drain: bool) {
     if by_drain {
         add(DEFERRED, 1);
     }
-    #[cfg(feature = "diagnostics")]
-    late.hosted.read_for_copy(late.address, &late.shape, _missing);
-    // (Bytes not there are counted in diagnostics builds only.)
-    if hash.is_some() || _missing > 0 {
+    let before = late.hosted.read_for_copy(late.address, &late.shape, missing);
+    filled_read(late, before);
+    if hash.is_some() || cfg!(feature = "diagnostics") && missing > 0 {
         with_registry(|r| {
             if let Some(e) = r.entries.get_mut(&late.address)
                 && Arc::ptr_eq(&e.hosted, &late.hosted)
@@ -1154,7 +1334,7 @@ fn read_late(late: &Late, by_drain: bool) {
                 #[cfg(feature = "diagnostics")]
                 {
                     let serial = e.serial;
-                    not_there(r, (late.address, serial), &late.shape, _missing, by_drain, crate::frame::current());
+                    not_there(r, (late.address, serial), &late.shape, missing, by_drain, crate::frame::current());
                 }
             }
         });
@@ -1207,6 +1387,10 @@ struct Queue {
     /// longer in `bytes`, so its undo leaves `bytes` alone ([`Queue::unreserve`]).
     epoch: u64,
     arena: Option<Arena>,
+    /// The arena the next cut short of room takes, made ahead of it by the arena thread
+    /// ([`make_ahead`]); whether one is being made.
+    spare: Option<Arena>,
+    making: bool,
     /// Uploads into title texture objects' host copies (the video planes),
     /// in event order, their bytes taken at the event ([`take_objects`]).
     objects: Vec<ObjectUpload>,
@@ -1289,8 +1473,12 @@ impl Queue {
         }
         let len = len.next_multiple_of(PLACEMENT);
         let spare = if self.arena.as_ref().is_none_or(|a| a.used + len > ARENA) {
-            match made {
-                Some(Made::Arena(a)) => self.arena.replace(a).map(Made::Arena),
+            match (made, self.spare.take()) {
+                (Some(Made::Arena(a)), spare) => {
+                    self.spare = spare;
+                    self.arena.replace(a).map(Made::Arena)
+                }
+                (_, Some(a)) => self.arena.replace(a).map(Made::Arena),
                 _ => return Err(Want::Arena),
             }
         } else {
@@ -1301,6 +1489,51 @@ impl Queue {
         a.used += len;
         // SAFETY: inside the arena's mapping (`ARENA` bytes).
         Ok(((a.buffer.clone(), at, unsafe { a.data.add(at as usize) }), spare))
+    }
+
+    /// Whether the next arena is to be made now ([`next_is_due`]); the caller, once the lock is let
+    /// go, has it made ([`make_ahead`]).
+    fn claim_ahead(&mut self) -> bool {
+        let due = next_is_due(self.arena.as_ref().map(|a| a.used), self.spare.is_some(), self.making);
+        self.making |= due;
+        due
+    }
+}
+
+/// Whether the next arena is due: none is there or being made, and the current one is a quarter
+/// cut. A burst of reads (the camera turning, a drive) then finds it made: its creation may commit a
+/// heap of upload memory, milliseconds in the driver.
+fn next_is_due(used: Option<u64>, spare: bool, making: bool) -> bool {
+    !spare && !making && used.is_some_and(|used| used > ARENA / 4)
+}
+
+/// Has the next arena made on the arena thread, started at the first; [`Queue::making`], set by the
+/// caller, is cleared once it is there. Without the thread none is made ahead again.
+fn make_ahead() {
+    static THREAD: OnceLock<Option<std::sync::mpsc::Sender<()>>> = OnceLock::new();
+    let thread = THREAD.get_or_init(|| {
+        let (send, receive) = std::sync::mpsc::channel::<()>();
+        let work = move || {
+            for () in receive {
+                let made = make_upload(Want::Arena);
+                with_queue(|q| {
+                    q.making = false;
+                    if let Some(Made::Arena(arena)) = made {
+                        // (None is there: only a thread that claimed the making makes one.)
+                        q.spare = Some(arena);
+                    }
+                });
+            }
+        };
+        std::thread::Builder::new()
+            .name("victyx-upload-arenas".into())
+            .spawn(work)
+            .inspect_err(|e| tracing::warn!("texture events: no arena thread, arenas are made when one runs out: {e}"))
+            .ok()
+            .map(|_| send)
+    });
+    if let Some(send) = thread {
+        let _ = send.send(());
     }
 }
 
@@ -1323,7 +1556,17 @@ fn upload_then<R>(len: u64, may: impl Fn(&Queue) -> bool, then: impl FnOnce(&mut
             return None;
         }
         match q.cut(len, None) {
-            Ok((cut, _)) => return Some(then(q, cut)),
+            Ok((cut, replaced)) => {
+                let due = q.claim_ahead();
+                let r = then(q, cut);
+                drop(g);
+                // (Released with the lock let go: the last reference is the driver's to free.)
+                drop(replaced);
+                if due {
+                    make_ahead();
+                }
+                return Some(r);
+            }
             Err(want) => want,
         }
     };
@@ -1373,9 +1616,9 @@ enum Reader {
 /// `f` with `size` bytes from `address` of which only the pieces `runs`
 /// (offset, length) are read from title memory (pages not there read as
 /// zeros; counted by `reader`); the bytes between them are whatever this
-/// thread's buffer held, and nothing may look at them. Also returns, in
-/// diagnostics builds, the bytes of the runs that were not there (by
-/// 64 KiB block, `crate::texture::mapped_bytes`; 0 in other builds).
+/// thread's buffer held, and nothing may look at them. Also returns the
+/// bytes of the runs that were not there (by 64 KiB block,
+/// `crate::texture::mapped_bytes`).
 fn with_runs<R>(address: u64, size: usize, runs: &[(u64, u64)], reader: Reader, f: impl FnOnce(&[u8]) -> R) -> (R, u64) {
     READ.with(|read| {
         let mut read = read.borrow_mut();
@@ -1383,7 +1626,6 @@ fn with_runs<R>(address: u64, size: usize, runs: &[(u64, u64)], reader: Reader, 
             read.resize(size, 0);
         }
         let bytes = &mut read[..size];
-        #[cfg_attr(not(feature = "diagnostics"), allow(unused_mut))]
         let mut missing = 0;
         for &(at, len) in runs {
             let (at, len) = (at as usize, len as usize);
@@ -1391,10 +1633,7 @@ fn with_runs<R>(address: u64, size: usize, runs: &[(u64, u64)], reader: Reader, 
             let from = address + at as u64;
             if !crate::host::read_title(from as *const u8, piece) {
                 add(UNREADABLE + reader as usize, 1);
-                #[cfg(feature = "diagnostics")]
-                {
-                    missing += (len as u64).saturating_sub(crate::texture::mapped_bytes(from as *const u8, len));
-                }
+                missing += (len as u64).saturating_sub(crate::texture::mapped_bytes(from as *const u8, len));
                 // The piecewise copy skips what is not there: zeros first,
                 // not the bytes of an earlier read of this thread's.
                 piece.fill(0);
@@ -1434,13 +1673,12 @@ fn not_there(r: &Registry, entry: (u64, u64), shape: &Shape, missing: u64, at_dr
     follow(NOT_THERE, entry, None, frame, seen);
 }
 
-/// Diagnostics: the first title level of `shape` from which every level's
+/// The first title level of `shape` from which every level's
 /// bytes at `address` are there now (by 64 KiB block,
 /// `crate::texture::mapped_bytes`), the levels from `l` on being the pieces
 /// [`runs`] gives for `l` (the smaller levels first in each slice). Where
 /// the layout's slices are not the title's (3D, thick), all or nothing.
-/// `crate::texlevels::NONE_THERE`: not even the smallest level.
-#[cfg(feature = "diagnostics")]
+/// [`NONE_THERE`]: not even the smallest level.
 fn complete_from(address: u64, shape: &Shape) -> u32 {
     let there = |pieces: &[(u64, u64)]| {
         pieces.iter().all(|&(at, len)| crate::texture::mapped_bytes((address + at) as *const u8, len as usize) >= len)
@@ -1450,7 +1688,134 @@ fn complete_from(address: u64, shape: &Shape) -> u32 {
             Some(pieces) => there(&pieces),
             None => level == shape.held && there(&shape.runs),
         })
-        .unwrap_or(crate::texlevels::NONE_THERE)
+        .unwrap_or(NONE_THERE)
+}
+
+/// No read of a texture went into a copy yet ([`Hosted`]'s `present`).
+pub(crate) const NEVER_READ: u32 = u32::MAX;
+/// Its last read found not even the smallest level's bytes all there.
+pub(crate) const NONE_THERE: u32 = u32::MAX - 1;
+
+/// The first title level a view of an entry shows: `held`, or the first
+/// level whose bytes were there at its last read (`present`) where that is
+/// a later one below `end` (the host texture's last level + 1, in title
+/// levels). A texture can be placed while the pages of its finer levels are
+/// still on their way: those levels would show as black. (After DILIH's
+/// `DILIH_FILLED_LEVELS`.)
+fn shown_from(held: u32, present: u32, end: u32) -> u32 {
+    if present > held && present < end { present } else { held }
+}
+
+/// Frames between two looks at the memory of the textures that lack levels.
+const WATCH_FRAMES: u64 = 8;
+/// Textures looked at in one pass, at most.
+const WATCH_MOST: usize = 64;
+
+/// The starts of the entries whose last read lacked levels, and the one the
+/// last pass of [`filled_watch`] ended at.
+static LACKING: Mutex<(BTreeSet<u64>, u64)> = Mutex::new((BTreeSet::new(), 0));
+/// Whether [`LACKING`] holds any: a drain takes no lock while it does not.
+static ANY_LACK: AtomicBool = AtomicBool::new(false);
+
+fn lacking() -> std::sync::MutexGuard<'static, (BTreeSet<u64>, u64)> {
+    LACKING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// At most `most` of `waiting` after `last`, from the start again at the end.
+fn next_of(waiting: &BTreeSet<u64>, last: u64, most: usize) -> Vec<u64> {
+    let after = (std::ops::Bound::Excluded(last), std::ops::Bound::Unbounded);
+    waiting.range(after).chain(waiting.range(..=last)).copied().take(most).collect()
+}
+
+/// After `late`'s read ([`read_late`]), whose texture noted `before` as its
+/// first level with bytes at the read before: one that lacks levels is
+/// watched ([`filled_watch`]), and if the level its views start at changed,
+/// the slots showing it are made again at the next drain.
+fn filled_read(late: &Late, before: u32) {
+    let (held, end) = (late.shape.held, late.shape.base + late.shape.levels);
+    let now = late.hosted.present.load(Relaxed);
+    if now != held {
+        lacking().0.insert(late.address);
+        ANY_LACK.store(true, Relaxed);
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::info!(
+                address = format_args!("{:#x}", late.address),
+                held,
+                first_with_bytes = now,
+                "textures: one was placed before all its levels had arrived; such a texture is shown from its first \
+                 complete level until the rest are there (said once)"
+            );
+        });
+    }
+    if shown_from(held, before, end) == shown_from(held, now, end) {
+        return;
+    }
+    let slots = slots_showing_batch(&[late.address]);
+    crate::descriptor::stage::left(late.address, late.address + 1);
+    with_queue(|q| q.mirrors.extend(slots));
+}
+
+/// Every [`WATCH_FRAMES`] frames, at a drain: some of the entries whose last
+/// read lacked levels are looked at again, and one with more levels there
+/// by now is read again, as an event of the same view would ([`placed`]).
+fn filled_watch() {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if !ANY_LACK.load(Relaxed) {
+        return;
+    }
+    let frame = crate::frame::current();
+    let last = LAST.load(Relaxed);
+    if frame < last + WATCH_FRAMES || LAST.compare_exchange(last, frame, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let addresses = {
+        let mut l = lacking();
+        let some = next_of(&l.0, l.1, WATCH_MOST);
+        l.1 = some.last().copied().unwrap_or(0);
+        some
+    };
+    let mut done = Vec::new();
+    for address in addresses {
+        let entry = with_registry(|r| r.entries.get(&address).map(|e| (e.shape.clone(), e.hosted.clone())));
+        let Some((shape, hosted)) = entry else {
+            done.push(address);
+            continue;
+        };
+        let present = hosted.present.load(Relaxed);
+        if present == shape.held {
+            done.push(address);
+            continue;
+        }
+        // (Not read yet, or a read queued: that read notes the levels.)
+        if present == NEVER_READ || hosted.queued.load(Relaxed) > 0 || complete_from(address, &shape) >= present {
+            continue;
+        }
+        // (An event at work: the next pass asks again; a drain waits for none.)
+        let Ok(_one) = EVENT.try_lock() else { break };
+        let late = with_registry(|r| {
+            r.entries.get(&address).filter(|e| Arc::ptr_eq(&e.hosted, &hosted))?;
+            hosted.queued.fetch_add(1, Relaxed);
+            let late = Late::new(hosted.clone(), shape, address);
+            with_queue(|q| q.uploads.push(Pending { late: late.clone(), frame }));
+            Some(late)
+        });
+        if let Some(late) = late {
+            send_late(&late);
+        }
+    }
+    let mut l = lacking();
+    for address in done {
+        // (Its entry may have been read anew, and lack levels again, since the look above.)
+        let lacks = with_registry(|r| r.entries.get(&address).is_some_and(|e| {
+            let present = e.hosted.present.load(Relaxed);
+            present != e.shape.held && present != NEVER_READ
+        }));
+        if !lacks {
+            l.0.remove(&address);
+        }
+    }
+    ANY_LACK.store(!l.0.is_empty(), Relaxed);
 }
 
 /// Diagnostics, `crate::draw` `readable`: a stage binds `view` (a placed
@@ -1465,7 +1830,7 @@ fn drawn(view: &View, e: &Entry) {
     let held = e.shape.held;
     let shown = first.max(held);
     let present = e.hosted.present.load(Relaxed);
-    let kind = if present == crate::texlevels::NEVER_READ {
+    let kind = if present == NEVER_READ {
         if e.hosted.ready() { crate::texlevels::NEVER } else { crate::texlevels::NOT_DRAINED }
     } else if present > shown {
         crate::texlevels::MISSING
@@ -1854,7 +2219,9 @@ fn find(r: &Registry, view: &View) -> Found {
     let Ok(mut words) = <[u32; 10]>::try_from(&desc[..10]) else {
         return Found { texture: Err(Miss::Other), miss: None, clamped };
     };
-    if e.shape.held > 0 && !from_level(&mut words, e.shape.base, e.shape.held, e.shape.levels) {
+    let held = shown_from(e.shape.held, e.hosted.present.load(Relaxed), e.shape.base + e.shape.levels);
+    // (A view of no levels, multisampled, stays as it is where the entry holds every level.)
+    if held > 0 && !from_level(&mut words, e.shape.base, held, e.shape.levels) && e.shape.held > 0 {
         return Found { texture: Err(Miss::Other), miss: Some(NO_TEXTURE_OTHER), clamped };
     }
     Found { texture: Ok((e.hosted.clone(), words)), miss: None, clamped }
@@ -3919,6 +4286,7 @@ pub(crate) fn take() -> Option<Drained> {
     // Every upload that waits has its bytes before it leaves the queue,
     // where a release of its memory still finds it: the drain reads those
     // the texture thread has not reached, and waits for the one it is in.
+    filled_watch();
     let (pending, mirrors, unbind) = loop {
         let unread: Vec<Arc<Late>> = with_queue(|q| {
             let unread = |p: &&Pending| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading);
@@ -3963,8 +4331,106 @@ pub(crate) fn take() -> Option<Drained> {
         uploads.push(Upload { hosted: late.hosted.clone(), from });
     }
     #[cfg(feature = "diagnostics")]
-    add(DRAIN_US, began.elapsed().as_micros() as u64);
+    {
+        let drain_ns = elapsed_ns(began);
+        add(DRAIN_US, drain_ns / 1_000);
+        record_drain_ns(drain_ns);
+    }
     Some(Drained { unbind, uploads, mirrors })
+}
+
+/// The nanoseconds since `began`, for the drains' totals ([`DrainStats`]):
+/// whole microseconds would count a sub-microsecond drain as nothing.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn elapsed_ns(began: std::time::Instant) -> u64 {
+    u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// Adds `ns` nanoseconds of drain work ahead of a submission
+/// (`Host::mips_send`, [`take`], `Host::texture_drain`) to the totals.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn record_drain_ns(ns: u64) {
+    DRAIN.drain_ns.fetch_add(ns, Relaxed);
+}
+
+/// Counts one submission that had drain work ahead of its lists
+/// (`Host::mips_send`, [`take`] or both), in diagnostics builds.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn record_drain_submission() {
+    DRAIN.drains.fetch_add(1, Relaxed);
+}
+
+/// What the drains (`Host::mips_send`, [`take`], `Host::texture_drain`) did
+/// ahead of submissions since the start: the thread that submits waits for
+/// all of it. A reader keeps the totals it last printed and prints
+/// [`DrainStats::since`] them. Drain totals are collected only in diagnostics builds
+/// (`MADE_BY`); the submissions and their time only in diagnostics builds,
+/// Non-diagnostics builds compile these counters and reports out.
+#[cfg(feature = "diagnostics")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DrainStats {
+    /// Submissions that had drain work ahead of them (diagnostics builds).
+    pub(crate) drains: u64,
+    /// Nanoseconds in `mips_send`, [`take`] (with the uploads it read and
+    /// detiled itself) and `texture_drain` (diagnostics builds).
+    pub(crate) drain_ns: u64,
+    /// Host textures a texture-event drain ([`take`], `texture_drain`) was
+    /// the first to need, and so made ([`Maker::Drain`]).
+    pub(crate) made: u64,
+    /// Host textures the mip handles' copies were the first to need
+    /// ([`Maker::Handles`]): those not made ahead.
+    pub(crate) made_handles: u64,
+    /// Host textures the mip handles' thread made ahead of the drain that
+    /// sends their copies ([`Maker::Ahead`]).
+    pub(crate) made_ahead: u64,
+    /// Textures left to the drain because the thread's queue had no place
+    /// for them (`crate::mips::ahead_no_place`), and because the host had
+    /// no memory for the make ahead.
+    pub(crate) ahead_no_place: u64,
+    pub(crate) ahead_no_memory: u64,
+}
+
+#[cfg(feature = "diagnostics")]
+impl DrainStats {
+    /// What was done after `earlier`, a snapshot of the same totals: a
+    /// total read lower than the snapshot (none goes down) counts as 0.
+    pub(crate) fn since(self, earlier: DrainStats) -> DrainStats {
+        DrainStats {
+            drains: self.drains.saturating_sub(earlier.drains),
+            drain_ns: self.drain_ns.saturating_sub(earlier.drain_ns),
+            made: self.made.saturating_sub(earlier.made),
+            made_handles: self.made_handles.saturating_sub(earlier.made_handles),
+            made_ahead: self.made_ahead.saturating_sub(earlier.made_ahead),
+            ahead_no_place: self.ahead_no_place.saturating_sub(earlier.ahead_no_place),
+            ahead_no_memory: self.ahead_no_memory.saturating_sub(earlier.ahead_no_memory),
+        }
+    }
+}
+
+/// [`DrainStats`]' counts, on a cache line of their own: written by the
+/// thread that submits, once a drain, in diagnostics builds.
+#[repr(align(64))]
+#[cfg(feature = "diagnostics")]
+struct DrainCounts {
+    drains: AtomicU64,
+    drain_ns: AtomicU64,
+}
+
+#[cfg(feature = "diagnostics")]
+static DRAIN: DrainCounts = DrainCounts { drains: AtomicU64::new(0), drain_ns: AtomicU64::new(0) };
+
+/// The drains' totals since the start ([`DrainStats`]).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn drain_totals() -> DrainStats {
+    DrainStats {
+        drains: DRAIN.drains.load(Relaxed),
+        drain_ns: DRAIN.drain_ns.load(Relaxed),
+        made: MADE_BY[Maker::Drain as usize].load(Relaxed),
+        made_handles: MADE_BY[Maker::Handles as usize].load(Relaxed),
+        made_ahead: MADE_BY[Maker::Ahead as usize].load(Relaxed),
+        ahead_no_place: crate::mips::ahead_no_place(),
+        ahead_no_memory: AHEAD_FAILED.load(Relaxed),
+    }
 }
 
 /// The host state of the registry's textures after a drain.
@@ -4575,8 +5041,7 @@ pub(crate) fn report(frames: f64) {
         per(FREED_WRITTEN),
         per(FREED_BINDS),
     );
-    let three = |a: &[AtomicU64; 3]| format!("{}/{}/{}", a[0].load(Relaxed), a[1].load(Relaxed), a[2].load(Relaxed));
-    let kinds = |a: &[AtomicU64; 4]| a.iter().map(|n| n.load(Relaxed).to_string()).collect::<Vec<_>>().join("/");
+    let kinds = |a: &[AtomicU64]| a.iter().map(|n| n.load(Relaxed).to_string()).collect::<Vec<_>>().join("/");
     let by_size = ALIVE_BY
         .iter()
         .map(|by| format!("{} ({:.0} MB)", by[0].load(Relaxed), by[1].load(Relaxed) as f64 / 1e6))
@@ -4590,8 +5055,9 @@ pub(crate) fn report(frames: f64) {
          KiB/1/4 MiB/more: {by_size}), {waiting} uploads waiting ({mb_waiting:.1} MB); since \
          the start host textures made by new address/other levels/another texture/a mip handle {}, retired {}; made \
          by who needed them \
-         first, the texture thread/a drain/a bind or copy making a slot {}, the host had no memory for {}, made with \
-         another description than their footprints' {} (expected 0)",
+         first, the texture thread/a drain/a bind or copy making a slot/a mip handle's copies/the mip handles' \
+         thread ahead {}, the host had no memory for {}, makes ahead the host had no memory for (left to the one \
+         that needs the texture) {}, made with another description than their footprints' {} (expected 0)",
         per(RELEASES),
         per(UNMAPS),
         per(HANDLE_RELEASES),
@@ -4603,8 +5069,9 @@ pub(crate) fn report(frames: f64) {
         ALIVE[1].load(Relaxed) as f64 / 1e6,
         kinds(&MADE),
         kinds(&RETIRED),
-        three(&MADE_BY),
+        kinds(&MADE_BY),
         NOT_MADE.load(Relaxed),
+        AHEAD_FAILED.load(Relaxed),
         MADE_UNLIKE.load(Relaxed),
     );
     tracing::debug!(
@@ -5229,6 +5696,18 @@ mod tests {
         assert_eq!(q.bytes, newer);
     }
 
+    /// The next arena is made while the current one still has room, one at a time, and not with one
+    /// standing by.
+    #[test]
+    fn the_next_arena_is_made_ahead_once() {
+        use super::{ARENA, next_is_due};
+        assert!(!next_is_due(None, false, false), "nothing is cut yet");
+        assert!(!next_is_due(Some(ARENA / 4), false, false));
+        assert!(next_is_due(Some(ARENA / 4 + 1), false, false));
+        assert!(!next_is_due(Some(ARENA), true, false));
+        assert!(!next_is_due(Some(ARENA), false, true));
+    }
+
     /// A read released while its host texture was made
     /// (`release -> upload_then`): no upload memory is cut for it and
     /// nothing is reserved, by the texture thread or a drain.
@@ -5299,6 +5778,55 @@ mod tests {
         assert_eq!(drop_for_release(&state, &settled), Some(0));
         assert!(matches!(*state.lock().unwrap(), Bytes::Dropped));
         assert_eq!(drop_for_release(&state, &settled), None);
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "diagnostics")]
+mod drain_stats_tests {
+    use super::DrainStats;
+
+    #[test]
+    fn drain_stats_since_an_earlier_snapshot_is_what_came_between() {
+        let earlier = DrainStats {
+            drains: 10,
+            drain_ns: 4_000_000,
+            made: 2,
+            made_handles: 7,
+            made_ahead: 100,
+            ahead_no_place: 4,
+            ahead_no_memory: 1,
+        };
+        let later = DrainStats {
+            drains: 12,
+            drain_ns: 9_500_000,
+            made: 5,
+            made_handles: 8,
+            made_ahead: 160,
+            ahead_no_place: 9,
+            ahead_no_memory: 3,
+        };
+        // Each field is its own difference, worked out by hand.
+        assert_eq!(
+            later.since(earlier),
+            DrainStats {
+                drains: 2,
+                drain_ns: 5_500_000,
+                made: 3,
+                made_handles: 1,
+                made_ahead: 60,
+                ahead_no_place: 5,
+                ahead_no_memory: 2,
+            }
+        );
+        // Two readers with their own snapshots each see their own interval.
+        let first = DrainStats { drains: 11, ..earlier };
+        assert_eq!(later.since(first).drains, 1);
+        assert_eq!(later.since(earlier).drains, 2);
+        // Nothing since: all zero; a snapshot taken "after" (out of order)
+        // reads as nothing rather than wrapping to a huge count.
+        assert_eq!(later.since(later), DrainStats::default());
+        assert_eq!(earlier.since(later), DrainStats::default());
     }
 }
 
@@ -5394,6 +5922,35 @@ mod view_age_tests {
 }
 
 #[cfg(test)]
+mod shown_levels_tests {
+    use super::{NEVER_READ, NONE_THERE, next_of, shown_from};
+    use std::collections::BTreeSet;
+
+    /// Views start at the first level with bytes while that is a level of the texture past the
+    /// one it is filled from, and at that one in every other case: nothing read yet, all there,
+    /// no level there.
+    #[test]
+    fn views_start_at_the_first_level_with_bytes() {
+        assert_eq!(shown_from(2, 2, 12), 2);
+        assert_eq!(shown_from(0, 3, 12), 3);
+        assert_eq!(shown_from(2, 11, 12), 11);
+        for outside in [1, 12, NEVER_READ, NONE_THERE] {
+            assert_eq!(shown_from(2, outside, 12), 2);
+        }
+    }
+
+    /// Passes of at most `most` reach every texture that waits, none twice in a pass.
+    #[test]
+    fn passes_reach_every_waiting_texture() {
+        let waiting = BTreeSet::from([10, 20, 30]);
+        assert_eq!(next_of(&waiting, 0, 2), [10, 20]);
+        assert_eq!(next_of(&waiting, 20, 2), [30, 10]);
+        assert_eq!(next_of(&waiting, 10, 8), [20, 30, 10]);
+        assert!(next_of(&BTreeSet::new(), 5, 8).is_empty());
+    }
+}
+
+#[cfg(test)]
 mod slots_showing_batch_tests {
     use std::collections::BTreeMap;
 
@@ -5411,5 +5968,71 @@ mod slots_showing_batch_tests {
         let slots = collect_slots_showing(&[0x1000, 0x9999, 0x2000, 0x1000], &by_address);
         assert_eq!(slots, vec![11, 12, 13]);
         assert!(collect_slots_showing(&[], &by_address).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod make_ahead_tests {
+    use std::sync::{OnceLock, mpsc};
+    use std::time::Duration;
+
+    use super::{ahead_or_now, try_ahead};
+
+    /// How long a test waits for another thread before it fails: far past
+    /// any scheduling delay, so a broken wait fails instead of hanging.
+    const BOUND: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn a_need_during_a_try_ahead_takes_its_value_and_makes_none() {
+        let cell = OnceLock::<Option<u32>>::new();
+        let (started_tx, started) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let (asking_tx, asking) = mpsc::channel();
+        let cell = &cell;
+        std::thread::scope(|s| {
+            let trying = s.spawn(move || {
+                let made = || {
+                    started_tx.send(()).expect("the test waits");
+                    release_rx.recv_timeout(BOUND).expect("the test releases the try");
+                    Some(7)
+                };
+                try_ahead(cell, made).1
+            });
+            started.recv_timeout(BOUND).expect("the try ahead starts");
+            let needing = s.spawn(move || {
+                asking_tx.send(()).expect("the test waits");
+                ahead_or_now(cell, || panic!("a second make while the first is in the air"))
+            });
+            asking.recv_timeout(BOUND).expect("the need asks");
+            release.send(()).expect("the try waits");
+            assert!(trying.join().expect("the try ends"), "the try ahead ran its make");
+            assert_eq!(needing.join().expect("the need made nothing itself"), (Some(7), true));
+        });
+    }
+
+    #[test]
+    fn a_try_ahead_that_gave_nothing_leaves_the_make_to_the_need() {
+        let cell = OnceLock::<Option<u32>>::new();
+        assert_eq!(try_ahead(&cell, || None), (&None, true));
+        // Not tried again ahead: the next make is the need's.
+        assert_eq!(try_ahead(&cell, || panic!("tried ahead twice")), (&None, false));
+        assert_eq!(ahead_or_now(&cell, || Some(3)), (Some(3), false));
+    }
+
+    #[test]
+    fn a_need_that_comes_first_makes_it_and_no_try_ahead_follows() {
+        let cell = OnceLock::<Option<u32>>::new();
+        assert_eq!(ahead_or_now(&cell, || Some(1)), (Some(1), false));
+        assert_eq!(try_ahead(&cell, || panic!("made ahead after the need")), (&None, false));
+        // The host had no memory at the need: that is the need's to say.
+        let none = OnceLock::<Option<u32>>::new();
+        assert_eq!(ahead_or_now(&none, || None), (None, false));
+    }
+
+    #[test]
+    fn a_value_made_ahead_is_the_one_a_later_need_gets() {
+        let cell = OnceLock::<Option<u32>>::new();
+        assert_eq!(try_ahead(&cell, || Some(9)), (&Some(9), true));
+        assert_eq!(ahead_or_now(&cell, || panic!("made again")), (Some(9), true));
     }
 }

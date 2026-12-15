@@ -26,6 +26,9 @@ pub struct Progress {
     pub title: String,
     pub made: u64,
     pub of: u64,
+    /// The share of the work done, 0 to 1, where the count does not tell it (some take the
+    /// driver seconds, most an instant).
+    pub work: Option<f32>,
     /// The lines under the bar: how long it still takes.
     pub under: Vec<String>,
 }
@@ -33,6 +36,9 @@ pub struct Progress {
 impl Progress {
     /// How far it is, 0 to 1 (nothing to make is done).
     pub fn share(&self) -> f32 {
+        if let Some(work) = self.work {
+            return work.clamp(0.0, 1.0);
+        }
         if self.of == 0 { 1.0 } else { (self.made as f64 / self.of as f64).min(1.0) as f32 }
     }
 
@@ -97,7 +103,7 @@ mod tests {
     use super::*;
 
     fn of(made: u64, of: u64, under: &[&str]) -> Progress {
-        Progress { title: "Compiling shaders".to_owned(), made, of, under: under.iter().map(|s| (*s).to_owned()).collect() }
+        Progress { title: "Compiling shaders".to_owned(), made, of, work: None, under: under.iter().map(|s| (*s).to_owned()).collect() }
     }
 
     #[test]
@@ -106,6 +112,9 @@ mod tests {
         assert_eq!(of(63_675, 84_062, &[]).percent(), 75);
         assert_eq!(of(84_061, 84_062, &[]).percent(), 99);
         assert_eq!(of(84_062, 84_062, &[]).percent(), 100);
+        // The work's own share stands over the count's.
+        assert_eq!(Progress { work: Some(0.25), ..of(84_061, 84_062, &[]) }.percent(), 25);
+        assert_eq!(Progress { work: Some(1.0), ..of(84_061, 84_062, &[]) }.percent(), 99);
         // Nothing to make is done; more made than asked is no more than all.
         assert_eq!(of(0, 0, &[]).percent(), 100);
         assert_eq!(of(9, 5, &[]).share(), 1.0);

@@ -11,7 +11,8 @@
 //!   consulted from [`crate::native::NativeProgram::patched_code`], which every translation
 //!   path builds its IR from). What follows – IR, structurisation, lowering – then treats the
 //!   program like any other. The key is the length and FNV-1a of the code, the only bytes
-//!   that path holds.
+//!   that path holds. Code replaced to keep more in LDS than the title's build of the program
+//!   allocates gets its LDS by the same key ([`LDS_BYTES`]).
 //! - Lowering rules ([`Rules`], [`TABLE`]): what the lowering does differently for the
 //!   program ([`rules`], entered in `emit` for every form tried). The key is the first 8
 //!   bytes of the BLAKE3 hash of the container's `DXIL` part (the console code and its stage
@@ -90,6 +91,41 @@ pub fn code_key(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
     })
+}
+
+/// Compute programs that get more LDS than their header allocates
+/// (`native::ComputeIo::lds_bytes`): (the length and the FNV-1a of the program's code as
+/// stored, the bytes of thread-group shared memory the program has on the host). For code that
+/// [`CODE`] changes, on every host, to keep more in LDS than the title's build of the program
+/// does, and keyed as those rules are so that the two cannot part: the lowering takes an LDS
+/// address to be inside the program's LDS (the shortcut at `lower`'s `ds_*` instructions). What
+/// each program keeps there: with the entries.
+const LDS_BYTES: &[(usize, u64, u32)] = include!("by_hash/lds_bytes.rs");
+
+/// [`LDS_BYTES`]' entry for a program's code as stored.
+fn lds_rule(code: &[u8]) -> Option<u32> {
+    let len = code.len();
+    if !LDS_BYTES.iter().any(|e| e.0 == len) {
+        return None;
+    }
+    lds_rule_for_key(len, code_key(code))
+}
+
+/// [`lds_rule`] of a program whose code has `len` bytes and [`code_key`] `fnv`.
+fn lds_rule_for_key(len: usize, fnv: u64) -> Option<u32> {
+    LDS_BYTES.iter().find(|e| e.0 == len && e.1 == fnv).map(|e| e.2)
+}
+
+/// The LDS of a compute program, in bytes: [`LDS_BYTES`]' for its code (as stored), or what
+/// its header allocates.
+pub(super) fn lds_bytes(code: &[u8], cs: &crate::native::ComputeIo) -> u32 {
+    lds_rule(code).unwrap_or_else(|| cs.lds_bytes())
+}
+
+/// Whether `code` matches any entry in [`CODE`] (on either wave width).
+pub fn has_code_rule(code: Option<CodeKey>) -> bool {
+    let Some((len, fnv)) = code else { return false };
+    CODE.iter().any(|r| r.len == len as usize && r.fnv == fnv)
 }
 
 /// What is overridden for one program. The default overrides nothing.
@@ -189,6 +225,21 @@ pub(super) fn current_hash() -> u64 {
     HASH.get()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: treat the program being emitted as having [`Rule::NoLdsFence`].
+    pub(super) static TEST_NO_LDS_FENCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the program currently being emitted on this thread has [`Rule::NoLdsFence`].
+pub(super) fn current_no_lds_fence() -> bool {
+    #[cfg(test)]
+    if TEST_NO_LDS_FENCE.get() {
+        return true;
+    }
+    rule_of(current_hash()) == Some(Rule::NoLdsFence)
+}
+
 /// What is done differently for a program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Rule {
@@ -244,6 +295,9 @@ pub(super) enum Rule {
     /// and the reservation's base through group memory, and loses one host wave's slots on a
     /// host: the entry's comment says what was seen.
     LocalWaves,
+    /// A compute program whose unsplit wave must not emit [`super::lower::lds_wave_fence_on`]
+    /// shared-memory fences before its LDS accesses: an emergency per-hash kill-switch.
+    NoLdsFence,
 }
 
 const WHOLE: &[(u64, Rule)] = include!("by_hash/whole.rs");
@@ -340,6 +394,9 @@ const BOUNDED_SCALAR_READS: &[u64] = include!("by_hash/bounded_scalar_reads.rs")
 /// what reading the texel before them breaks.
 const ROUNDED_POINT_SAMPLES: &[u64] = include!("by_hash/rounded_point_samples.rs");
 
+/// [`Lowering::repeated_tests`].
+const REPEATED_TESTS: u64 = 0xdd24ff46af3ae6ee;
+
 /// The lowering details switched on for one program. The default switches nothing on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Lowering {
@@ -365,6 +422,8 @@ pub(super) struct Lowering {
     pub rounded_points: bool,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
+    /// [`super::repeated_tests`] where the switch is not set.
+    pub repeated_tests: bool,
 }
 
 #[cfg(test)]
@@ -399,6 +458,8 @@ pub(super) fn lowering_of(h: u64) -> Lowering {
         // The shadow and raster classifiers access packed tile flags through R32_UINT.
         uint_buffer: matches!(h, 0x9991e29feaa26e3e | 0x67353810417f6c19 | 0x4e9b58cc637d9272)
             .then_some((4, 480)),
+        // Skinning: AMD's RDNA 3 compiler makes a program of it that stores nothing.
+        repeated_tests: h == REPEATED_TESTS,
     }
 }
 
@@ -417,6 +478,7 @@ thread_local! {
             bounded_scalar_reads: false,
             rounded_points: false,
             uint_buffer: None,
+            repeated_tests: false,
         }) };
 }
 
@@ -532,7 +594,7 @@ pub(super) fn tag13_gate(program: &crate::native::NativeProgram, host_wave32: bo
 }
 
 /// The rules by hash and optional subsystem sources that apply to `container`,
-/// as one digest (tags 1–7 for rules/tables, and tags 11–17 for scoped
+/// as one digest (tags 1–10 and 18 for rules/tables, and tags 11–17 for scoped
 /// subsystems: `rayquery.rs` + `sites/plan.rs` for `sites`, `alike.rs` for
 /// `ALIKE`, `own_bits.rs` for wave64 CS > 32 threads on wave32 hosts,
 /// `bitcode/pairs.rs` for `Rule::LanePairs` on wave64 CS targeting wave32 and
@@ -544,10 +606,17 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         return NO_RULES;
     };
     let h = hash(&c);
-    let program = super::translated_program(&c).ok();
-    let r = rules(&c);
-    let may_retry_wave32 = super::lower::host_runs_wave64() && !super::host_uses_wave32();
-    host_rules_digest(h, program.as_ref(), r, may_retry_wave32)
+    let (code, facts) = program_code_and_facts(&c);
+    rules_for_with_code(&c, h, code, facts)
+}
+
+/// Extracts `(code_key, ProgramFacts)` of the native program in `c`, matching [`rules_for`].
+pub(crate) fn program_code_and_facts(c: &Container) -> (Option<CodeKey>, ProgramFacts) {
+    let program = super::translated_program(c).ok();
+    let code = program
+        .as_ref()
+        .and_then(|p| Some((u32::try_from(p.code.len()).ok()?, code_key(&p.code))));
+    (code, ProgramFacts::of(program.as_ref()))
 }
 
 /// [`rules_digest`] on this host. `may_retry_wave32`: the host's widest waves are 64 lanes
@@ -556,6 +625,7 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
 /// that retry runs through (the 32-lane CODE rules, `own_bits.rs`, `bitcode/pairs.rs`) are
 /// then in the digest as well, or an edit to them alone would serve the retried programs a
 /// translation made before it. The digest is the host's own wherever the two agree.
+#[cfg(test)]
 fn host_rules_digest(
     h: u64,
     program: Option<&crate::native::NativeProgram>,
@@ -736,6 +806,7 @@ fn feed_static(h: u64, r: Rules, f: &mut Feed, log: &mut dyn FnMut(u64)) -> (boo
             Rule::ConsoleBranches => 2,
             Rule::WaveWideMade => 3,
             Rule::LocalWaves => 4,
+            Rule::NoLdsFence => 5,
         });
         any = true;
     }
@@ -744,7 +815,7 @@ fn feed_static(h: u64, r: Rules, f: &mut Feed, log: &mut dyn FnMut(u64)) -> (boo
     if l != Lowering::default() {
         let Lowering {
             alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds,
-            bounded_scalar_reads, rounded_points, uint_buffer,
+            bounded_scalar_reads, rounded_points, uint_buffer, repeated_tests,
         } = l;
         tag(f, 4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -773,6 +844,9 @@ fn feed_static(h: u64, r: Rules, f: &mut Feed, log: &mut dyn FnMut(u64)) -> (boo
         // digests as a program on the other)
         if rounded_points {
             f.u64(10);
+        }
+        if repeated_tests {
+            f.u64(11);
         }
         any = true;
     }
@@ -835,6 +909,12 @@ fn rules_digest_with_scoped(
         f.usize(*to);
         f.list(words, |f, &w| f.u32(w));
         f.bool(*every_host);
+        any = true;
+    }
+    // [`LDS_BYTES`], by the same code
+    if let Some(bytes) = code.and_then(|(len, fnv)| lds_rule_for_key(len as usize, fnv)) {
+        push_tag!(18);
+        f.u32(bytes);
         any = true;
     }
     let (fed, has_site) = feed_static(h, r, &mut f, &mut log);
@@ -935,6 +1015,10 @@ impl Feed {
 }
 
 #[cfg(test)]
+#[path = "../../tests/page_boundaries/page_boundary_input.rs"]
+mod page_boundary_fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1028,6 +1112,32 @@ mod tests {
         }
     }
 
+    /// An entry of [`LDS_BYTES`] goes with code [`CODE`] replaces on every host (the header's
+    /// LDS is right for the title's own code), in a header's 512-byte steps and inside the
+    /// 32 KiB a host group may have; and it is in a program's digest.
+    #[test]
+    fn lds_bytes_go_with_replaced_code() {
+        for &(len, fnv, bytes) in LDS_BYTES {
+            assert!(
+                CODE.iter().any(|r| r.len == len && r.fnv == fnv && r.every_host),
+                "{len} bytes, {fnv:#018x}: LDS for code no rule of CODE replaces on every host"
+            );
+            assert!(
+                bytes.is_multiple_of(512) && bytes <= 32 * 1024,
+                "{fnv:#018x}: {bytes} bytes of LDS"
+            );
+            assert_eq!(LDS_BYTES.iter().filter(|e| e.0 == len && e.1 == fnv).count(), 1);
+        }
+        const UNLISTED: u64 = 0xDEAD_BEEF_CAFE_0020;
+        let mut p = cs_program(false, [8, 8, 1]);
+        p.code = vec![0x00, 0x00, 0x81, 0xBF, 0x00, 0x00, 0x80, 0xBF]; // s_endpgm, s_nop
+        let mut tags = Vec::new();
+        let _ = rules_digest(UNLISTED, Some(&p), Rules::default(), false, Some(&mut tags));
+        assert!(!tags.contains(&18), "{tags:?}");
+        let header = crate::native::ComputeIo { rsrc2: 3 << 15, threads: [8, 8, 1] };
+        assert_eq!(lds_bytes(&p.code, &header), 1536);
+    }
+
     #[test]
     fn scoped_and_core_sources_are_disjoint_and_unparsed_rules_stay_empty() {
         let core = crate::sources();
@@ -1035,7 +1145,8 @@ mod tests {
         let aux = crate::aux_sources();
         assert!(!core.is_empty());
         assert_eq!(scoped.len(), 8);
-        assert_eq!(aux.len(), 7);
+        // `aux_sources()` is the one list: no count here to bump, so two
+        // branches adding a module cannot merge to a wrong number.
         for s in scoped {
             assert!(!core.contains(s), "scoped source leaked into core sources");
             assert!(!aux.contains(s), "scoped source overlapped aux sources");
@@ -1424,7 +1535,7 @@ mod tests {
             .chain(EXCHANGED_ADDS.iter().copied())
             .chain(ROUNDED_POINT_SAMPLES.iter().copied())
             .chain(STRIPPED_GONE.iter().copied())
-            .chain([0x9991e29feaa26e3e, 0x67353810417f6c19, 0x4e9b58cc637d9272])
+            .chain([0x9991e29feaa26e3e, 0x67353810417f6c19, 0x4e9b58cc637d9272, REPEATED_TESTS])
             .chain(super::super::sites::table_hashes())
             .collect();
         all_hashes.sort_unstable();
@@ -1451,6 +1562,61 @@ mod tests {
             }
         }
         rows.clear();
+    }
+
+    #[test]
+    fn program_code_and_facts_matches_rules_for_on_xbch_and_plain_containers() {
+        let plain_dxbc = {
+            let mut c = vec![0u8; 32];
+            c[..4].copy_from_slice(b"DXBC");
+            c[20..24].copy_from_slice(&1u32.to_le_bytes());
+            c[24..28].copy_from_slice(&32u32.to_le_bytes());
+            c
+        };
+        let bvh_words = [0xF000_0000 | (0x67u32 << 18) | 1, 0x0000_0000, 0xBF81_0000];
+        let perm_words = [0xD400_0000 | (0x344 << 16), 0x0402_0000, 0xBF81_0000];
+        let loop_words = [0x0600_0200, 0xBF82_FFFE, 0xBF81_0000];
+        let plain_xbch = super::page_boundary_fixture::boundary_container(&[0xBF81_0000], 0, 0, [64, 1, 1]);
+        let bvh_xbch = super::page_boundary_fixture::boundary_container(&bvh_words, 0, 0, [64, 1, 1]);
+        let perm_xbch = super::page_boundary_fixture::boundary_container(&perm_words, 0, 0, [64, 1, 1]);
+        let loop_xbch = super::page_boundary_fixture::boundary_container(&loop_words, 0, 0, [64, 1, 1]);
+
+        for bytes in [&plain_dxbc, &plain_xbch, &bvh_xbch, &perm_xbch, &loop_xbch] {
+            let parsed = Container::parse(bytes).unwrap();
+            let (code, facts) = program_code_and_facts(&parsed);
+            let round_tripped = ProgramFacts::from_bits(facts.bits()).expect("valid ProgramFacts");
+            assert_eq!(round_tripped, facts);
+            assert_eq!(
+                rules_for_with_code(&parsed, hash(&parsed), code, round_tripped),
+                rules_for(bytes)
+            );
+        }
+        assert!(program_code_and_facts(&Container::parse(&plain_dxbc).unwrap()).0.is_none());
+        assert!(program_code_and_facts(&Container::parse(&bvh_xbch).unwrap()).0.is_some());
+        assert_ne!(rules_for(&bvh_xbch), NO_RULES);
+        assert_ne!(rules_for(&perm_xbch), NO_RULES);
+        assert_ne!(rules_for(&loop_xbch), NO_RULES);
+    }
+
+    #[test]
+    fn has_code_rule_matches_every_table_entry_on_both_wave_widths() {
+        assert!(!CODE.is_empty());
+        let check = || {
+            assert!(!has_code_rule(None));
+            assert!(!has_code_rule(Some((0, 0))));
+            for rule in CODE {
+                let len = u32::try_from(rule.len).expect("CODE entry length fits u32");
+                assert!(
+                    has_code_rule(Some((len, rule.fnv))),
+                    "missing CODE rule ({}, {:#018x}, every_host={})",
+                    rule.len,
+                    rule.fnv,
+                    rule.every_host
+                );
+            }
+        };
+        check();
+        crate::emit::lower::with_forced_wave32(check);
     }
 
     /// The decoration blur's two programs, and no other, read their table's SRV with bounds.

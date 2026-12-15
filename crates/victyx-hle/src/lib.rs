@@ -49,6 +49,7 @@ macro_rules! eprintln {
 }
 
 mod achievements;
+mod awake;
 pub mod firstperson;
 pub mod fov;
 mod host;
@@ -64,9 +65,11 @@ pub mod runtime;
 pub mod mapmouse;
 pub mod tour;
 pub mod ahead;
+pub mod joinwake;
 pub mod memcheck;
 pub mod scriptevents;
 pub mod settings;
+pub mod inputrules;
 pub mod weather;
 pub mod spatial_fallback;
 pub mod vehicle;

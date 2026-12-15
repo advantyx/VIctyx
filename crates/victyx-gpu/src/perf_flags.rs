@@ -89,7 +89,9 @@ pub(crate) fn opt_record_priority() -> u8 {
             // VIctyx: raised where the setting is unset (one is never lowered).
             let asked = std::env::var_os("VICTYX_OPT_RECORD_PRIORITY").filter(|v| !v.is_empty());
             let mode = asked.map_or(1, |v| record_priority_mode(Some(&v)));
-            tracing::info!(mode, "perf: title recording threads at HIGHEST priority (VICTYX_OPT_RECORD_PRIORITY)");
+            if let Some(what) = record_priority_text(mode) {
+                tracing::info!(mode, "perf: {what} (VICTYX_OPT_RECORD_PRIORITY)");
+            }
             mode
         })
     }
@@ -138,6 +140,18 @@ fn record_priority_mode(value: Option<&std::ffi::OsStr>) -> u8 {
     }
 }
 
+/// What a [`record_priority_mode`] does, for its line at the first read:
+/// none for 0, which leaves the threads as the title made them, so a run
+/// without the setting says nothing of a priority it never set.
+#[cfg(any(windows, test))]
+fn record_priority_text(mode: u8) -> Option<&'static str> {
+    match mode {
+        1 => Some("title recording threads at HIGHEST priority"),
+        2 => Some("title recording threads priority switched at every frame-rate line (ab)"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::flag_on;
@@ -178,5 +192,21 @@ mod tests {
         ] {
             assert_eq!(record_priority_mode(v.map(std::ffi::OsStr::new)), mode, "{v:?}");
         }
+    }
+
+    #[test]
+    fn record_priority_says_what_each_mode_does() {
+        use super::{record_priority_mode, record_priority_text};
+        let text = |v: &str| record_priority_text(record_priority_mode(Some(OsStr::new(v))));
+        // Off: the threads keep the title's priority, so no line claims one.
+        for v in ["0", "off", ""] {
+            assert_eq!(text(v), None, "{v:?} sets no priority and says none");
+        }
+        assert_eq!(record_priority_text(0), None);
+        let on = text("on").expect("mode 1 says what it sets");
+        assert!(on.contains("HIGHEST"), "mode 1 names the priority: {on:?}");
+        let ab = text("ab").expect("mode 2 says what it does");
+        assert!(ab.contains("every frame-rate line"), "mode 2 says it switches: {ab:?}");
+        assert_ne!(on, ab, "the two modes say different things");
     }
 }

@@ -14,7 +14,7 @@
 // The reading of the sites:
 //
 // # Query sites: 5f13c9550dc4ab39 (IrradianceCache_ShadowTrace) [V unless marked]
-// Offsets are the console program's. Branch targets are offset + 4 + 4 · simm16. Wave32, 64-bit form,
+// Offsets are the console program's. Branch targets are offset + 4 + 4 Â· simm16. Wave32, 64-bit form,
 // one node test (0x618), one site, no body. f607780aa8e502d0's near site without the far one; the code before the walk
 // differs only in register allocation and the far query's setup.
 //
@@ -26,7 +26,7 @@
 //   origin and spacing [I]).
 //
 // ## Prologue
-// - Lanes: group · 32 + lane < count buffer [s6] (0x30-0x48). Probe index v0 = the lane's index, or from the index
+// - Lanes: group Â· 32 + lane < count buffer [s6] (0x30-0x48). Probe index v0 = the lane's index, or from the index
 //   buffer (0x84-0x110), then from the probe list's word bits 0-27, cascade bits 29-31 (0x114-0x138).
 // - Origin v9, v7, v8 (0x380-0x394): the probe's grid cell (divisions by the dims, 0x190-0x2f4) mapped to [-1, 1]
 //   and scaled by the cascade's row (0x154, 0x15c) [I: a probe position on a cascade grid]. Copied to v16, v41, v46.
@@ -51,7 +51,7 @@
 // | Field loads | none outside W |
 //
 // ## After X
-// v2..v5 = 0.5 where v10 == 0, else 0 (0xadc-0xaf0); stored to slot 1 +0xc0 at probe + row · v1 (0xb04). Nothing else
+// v2..v5 = 0.5 where v10 == 0, else 0 (0xadc-0xaf0); stored to slot 1 +0xc0 at probe + row Â· v1 (0xb04). Nothing else
 // of W is read.
 
 #include "view_heap_layout.hlsli"

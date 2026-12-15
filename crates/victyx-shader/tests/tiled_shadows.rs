@@ -51,3 +51,11 @@ fn tiled_shadows_without_cross_lane_code_are_lane_pairs() {
         );
     }
 }
+
+/// The classifier of the local lights' ray traced shadow tiles is one console wave to a group
+/// with values of the whole wave: one rule, which keeps that wave in one host wave.
+#[test]
+fn local_shadow_tile_classifier_is_lane_pairs() {
+    let mut rules = WHOLE.iter().filter(|e| e.0 == 0x2620_6188_6907_2a85).map(|e| e.1);
+    assert_eq!((rules.next(), rules.next()), (Some(Rule::LanePairs), None));
+}

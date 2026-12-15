@@ -92,6 +92,12 @@ pub const fn windows_of(build: u32) -> Os {
     if build >= 22000 { Os::Windows11 } else { Os::Windows10 }
 }
 
+/// This PC's memory in GiB as its box says it ([`ram_gb_of`]), 0 where it cannot be read.
+#[cfg(windows)]
+pub fn ram_gb() -> u64 {
+    ram_gb_of(ram_bytes())
+}
+
 #[cfg(windows)]
 fn ram_bytes() -> u64 {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -212,7 +218,7 @@ pub fn detect() -> Hardware {
         gpu,
         vendor,
         vram_mb,
-        ram_gb: ram_gb_of(ram_bytes()),
+        ram_gb: ram_gb(),
         threads: std::thread::available_parallelism().map_or(0, |n| n.get() as u32),
         os: os(),
         display,

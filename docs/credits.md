@@ -34,14 +34,34 @@ Written anew for VIctyx unless the source file says it is ported:
 
 - **iceboerg00/larp-amd** and **VGLALALA/ReVictory-RDNA3:** Radeon work.
 - **GIMZZY's larp:** the 16-bit interpolation fix and the benchmark route.
-- **skuza-oss/vodka** and its Radeon port: the busiest-thread reading, among others.
+- **skuza-oss/vodka** and its Radeon port: the busiest-thread reading, upload memory made ahead, reused read buffers
+  and the memory limit on shader compiling, among others.
+- **MorizBrasco/amer:** streaming budgets and texture heaps for 6 GB cards.
+- **larp-more-better:** the game's counter loops as single locked adds, more batch contexts for its parallel loops,
+  shadow draws that wait for their shader.
+- **motherforge/mothercore** and **larpcity/larpcity-neo:** fewer locks and barriers where command lists and texture
+  slots are made.
+- **recompdev/tequila:** faster loads in shadow rays, and rules for CPUs with fast and slow cores.
+- **RicerBoy/DropItLikeItsHot:** the culling passes that must never be skipped, and buffers sent up again as one snapshot with their check.
+- **BosequiousBohai/Native-Runtime-AMD:** frames shown from a graphics queue of their own, lane masks simplified by the program's own branches, and the game
+  scheduling class for the submitting thread.
+- **LivingPrism/LivingPrism:** memory barriers only where a write needs them, and constants
+  at computed addresses read a row at a time.
+- **DelusionalWizard/Delusion:** hair counted in the sun-shadow tiles at the low setting.
+- **oplite/OP-lite:** buffers that keep what the first shader to write them stored, and leaf-shaped sun shadows.
 - **sov87/larp-weather-fix** and **lowbit/ps5-gta6-weather:** the weather fix ([weather.md](weather.md)).
+- **nogueiraaaabb/aura** and **ka1qux/clancy-larp:** memory budgets for 6 and 8 GB cards.
 - **MrEikka/jaxe:** the first Intel XeSS frame generation in a layer for this game.
-- **Androtim/MiniXS:** when a rebuilt ray tracing structure takes its slots.
+- **egemego (larpcity/larp):** shader constants bound directly, not looked up through descriptor lists.
+- **Androtim/MiniXS:** when a rebuilt ray tracing structure takes its slots, and the bounds of directly bound constants.
 - **SASKOMANDO (SAS CNF LARP LAUNCHER) and moistman7:** the limit on fast camera turns that shortens motion vectors.
+- **molodayamama** and **topangag (larpcity/larp):** only changed bytes sent to the card, and shorter waits round copies.
+- **pasamert24 (larpcity/larp):** the game's threads spread over both dies of a two-die X3D CPU.
+- **UlisesVoxer**, **vezlin1** and **snakeed (larpcity/larp):** cheaper reads for ray tracing, structures built for fast rays, and reused copy buffers.
+- **arismoko** and **hol0slic3r (larpcity/larp):** cheaper sound decoding and mixing.
+- **conewaffler (larpcity/larp):** one lighting shader that ran out of registers on Radeon cards.
 - **Edynu/larp-amd-rdna** and **larp-amd-21x9-custom:** copying shared tails in shaders, for Radeon cards.
-- **RicerBoy/DropItLikeItsHot:** buffers sent up again as one snapshot with their check.
-- **larpcity-neo:** shader preparation below the title's own threads.
+- **[VIctory-MA](https://github.com/MahanYTT/VIctory-MA)** by MahanYTT: its reworked versions of 67 of the hand-written replacement shaders.
 - **OceanDrive, jaxe, larpcity-neo, Mandy** and **SousaTrashBin/larp:** named in the source where they are used.
 
 ## Add-ons

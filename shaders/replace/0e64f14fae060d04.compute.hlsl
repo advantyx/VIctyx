@@ -5687,10 +5687,7 @@ void comp_main()
                     }
                     _19399 = _20951;
                 }
-                // (The ballot taken before the branch above, not a second WaveActiveBallot here: dxc -O3 moves a call
-                // placed here into both arms of that branch, where each arm's lanes ballot alone. The first lane is
-                // then missing from the others' count of lanes before them: at the denoise records below, the second
-                // lane's record lands on the first's and the wave's last reserved record is never written.)
+                // Reuse the ballot taken before the branch above so dxc -O3 cannot duplicate it into each arm.
                 uint4 _19400 = _19379;
                 uint _19401 = _19400.x;
                 uint _19403 = WaveReadLaneAt(_19399, firstbitlow(_19401));
@@ -5738,10 +5735,6 @@ void comp_main()
                             }
                             _19465 = _20950;
                         }
-                        // (The ballot taken before the branch above, not a second WaveActiveBallot here: dxc -O3 moves a call
-                        // placed here into both arms of that branch, where each arm's lanes ballot alone. The first lane is
-                        // then missing from the others' count of lanes before them: at the denoise records below, the second
-                        // lane's record lands on the first's and the wave's last reserved record is never written.)
                         uint4 _19466 = _19447;
                         if (!_19417)
                         {

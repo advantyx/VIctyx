@@ -27,7 +27,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use victyx_pipeline::{Cache, CacheKey, Converter};
-use victyx_shader::emit::{self, HostShader, StaticSampler, UserData};
+use victyx_shader::emit::{self, DirectConstant, HostShader, StaticSampler, UserData};
 use victyx_shader::native::StageIo;
 use victyx_shader::resource::RootIndexedView;
 use victyx_shader::{Container, FourCC, HwStage, NativeProgram, ResourceType, RootType, UsedResource};
@@ -86,6 +86,12 @@ struct SettingsKeyInputs<'a> {
     loop_report: bool,
     mesh_edge_flags: bool,
     ps_keep_waterfall_enabled: bool,
+    /// Whether pixel programs read barycentrics from inputs of ours.
+    barycentrics_emulated: bool,
+    /// Whether the host is an Intel card, whose replaced programs take Intel's forms.
+    host_is_intel: bool,
+    /// The forms for an Intel card under Windows (`victyx_shader::emit::intel_forms`): 0 where none is on.
+    intel_forms: u8,
     extra_switches: &'a BTreeMap<&'a str, Vec<u8>>,
 }
 
@@ -110,15 +116,33 @@ fn hash_tagged(hash: &mut blake3::Hasher, domain: &[u8], key: &[u8], value: &[u8
 }
 
 /// Length-prefixed BLAKE3 digest of `victyx_shader::sources()` and this file
-/// (the cache entry encoding).
+/// (the cache entry encoding), each without its lines of comment
+/// ([`hash_source`]).
 fn sources_digest() -> [u8; 32] {
     sources_digest_from(victyx_shader::sources().iter().copied())
+}
+
+/// Hashes a source file's lines that are not blank and not a comment alone,
+/// without the line endings: an edit of comments, or a checkout with other
+/// line endings, keeps the translations a player has. A line that begins
+/// with `//` inside a string of HLSL is a comment there too. Any other
+/// change, a comment behind code included, is another key.
+pub(crate) fn hash_source(hash: &mut blake3::Hasher, source: &str) {
+    let says = |line: &&str| {
+        let line = line.trim_start();
+        !line.is_empty() && !line.starts_with("//")
+    };
+    for line in source.lines().filter(says) {
+        hash_bytes(hash, line.as_bytes());
+    }
+    // (A file's end: the length no line has.)
+    hash.update(&u64::MAX.to_le_bytes());
 }
 
 fn sources_digest_from<'a>(sources: impl IntoIterator<Item = &'a str>) -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     for source in sources.into_iter().chain([include_str!("shader_cache.rs")]) {
-        hash_bytes(&mut hash, source.as_bytes());
+        hash_source(&mut hash, source);
     }
     *hash.finalize().as_bytes()
 }
@@ -185,9 +209,18 @@ fn hash_settings(hash: &mut blake3::Hasher, settings: &SettingsKeyInputs<'_>) {
     if settings.ps_keep_waterfall_enabled {
         hash_tagged(hash, b"opt", b"ps_keep_waterfall", &[1]);
     }
-    // Recorded only when off, so the keys of other hosts stay as they were.
-    if !settings.packed_shifts {
-        hash_tagged(hash, b"opt", b"packed_shifts", &[0]);
+    // Recorded only when on, so the keys of other hosts stay as they were.
+    if settings.barycentrics_emulated {
+        hash_tagged(hash, b"opt", b"barycentrics_emulated", &[1]);
+    }
+    if settings.host_is_intel {
+        hash_tagged(hash, b"opt", b"host_intel", &[1]);
+    }
+    if settings.packed_shifts {
+        hash_tagged(hash, b"opt", b"packed_shifts", &[1]);
+    }
+    if settings.intel_forms != 0 {
+        hash_tagged(hash, b"opt", b"intel_forms", &[settings.intel_forms]);
     }
 
     for (&name, value) in settings.extra_switches {
@@ -246,6 +279,9 @@ fn with_current_settings<R>(f: impl FnOnce(&SettingsKeyInputs<'_>) -> R) -> R {
         loop_report: victyx_shader::emit::loop_report(),
         mesh_edge_flags: victyx_shader::emit::mesh_edge_flags(),
         ps_keep_waterfall_enabled: victyx_shader::emit::ps_keep_waterfall_enabled(),
+        barycentrics_emulated: victyx_shader::emit::barycentrics_emulated(),
+        host_is_intel: victyx_shader::emit::host_is_intel(),
+        intel_forms: victyx_shader::emit::intel_forms(),
         extra_switches: &extra_switches,
     };
     f(&settings)
@@ -407,6 +443,17 @@ pub(crate) fn host_shader(
     translation(container, full_hash, "shader.dxil", false)
 }
 
+/// The translation that reads every table's constant view through the lists
+/// (`victyx_shader::emit::with_lists`), for a program with a replacement
+/// (`crate::shader_replace`), whose code reads them so: an entry of its own,
+/// beside the program's translation.
+pub(crate) fn host_shader_with_lists(
+    container: &[u8],
+    full_hash: Option<&[u8; 32]>,
+) -> Result<(HostShader, NativeMeta), String> {
+    emit::with_lists(|| translation(container, full_hash, "shader-lists.dxil", false))
+}
+
 /// The quad mask variant of a pixel program's translation
 /// (`victyx_shader::emit::translate_quad_masked`), from the cache when there
 /// is one: an entry of its own, beside the program's translation.
@@ -494,7 +541,8 @@ impl Converter for KeyConverter {
         // Version 2 was VSH1 (HostShader only; required XBCH inflate + ISA decode on hits).
         // Version 3 was VSH2 (HostShader + compact NativeMeta + code rule verification).
         // Version 4 keeps the program's `ProgramFacts` with it, for the scoped rule tags.
-        4
+        // Version 5 has the root SRVs of table constant views (`direct_constants`).
+        5
     }
     fn convert(&self, _input: &[u8]) -> anyhow::Result<Vec<u8>> {
         unreachable!("shader cache streams inputs via get_or_insert_with")
@@ -710,6 +758,12 @@ fn encode_entry(
         word(&mut out, u32::from(slot));
         word(&mut out, entry);
     }
+    word(&mut out, s.direct_constants.len() as u32);
+    for d in &s.direct_constants {
+        for value in [u32::from(d.root_slot), u32::from(d.table_param), d.entry, d.end] {
+            word(&mut out, value);
+        }
+    }
 
     let flags = u32::from(meta.stores)
         | (u32::from(meta.stores_by_address) << 1)
@@ -835,6 +889,17 @@ fn decode_entry(bytes: &[u8]) -> Option<CachedEntry> {
     for _ in 0..n {
         slot_views.push((u8::try_from(r.word()?).ok()?, r.word()?));
     }
+    let n = r.word()? as usize;
+    let mut direct_constants = Vec::with_capacity(n.min(usize::from(emit::MAX_DIRECT_SLOTS)));
+    for _ in 0..n {
+        direct_constants.push(DirectConstant {
+            root_slot: u8::try_from(r.word()?).ok().filter(|&s| emit::is_direct_constant_slot(s))?,
+            table_param: u8::try_from(r.word()?).ok()?,
+            entry: r.word()?,
+            // (The host keeps that many bytes readable.)
+            end: r.word().filter(|end| (1..=1 << 16).contains(end))?,
+        });
+    }
 
     let flags = r.word()?;
     if flags & !0x3F7F != 0 {
@@ -897,6 +962,7 @@ fn decode_entry(bytes: &[u8]) -> Option<CachedEntry> {
             lds_meetings,
             constant_reads,
             slot_views,
+            direct_constants,
         },
         meta: NativeMeta {
             used,

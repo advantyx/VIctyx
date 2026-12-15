@@ -48,6 +48,7 @@ Where this page gives a `VICTYX_...` setting, put it in the launcher under **Adv
 | **VIctyx settings** | **`F10`** | `View` + `Menu` (`Create` + `Options` on PlayStation), or `LB` + `RB` + `View` |
 | **Performance panel** | **`F9`** | |
 | **First-person view** | **`F7`** | |
+| **Half-pressed triggers** *(safe drilling)* | **`F11`** | |
 | **Borderless window** | **`Alt + Enter`** | |
 
 ### The settings menu (F10)
@@ -91,6 +92,14 @@ A value in `controls.ini` wins over the launcher and over environment variables.
 ### Puzzles (swipe, drag, turn)
 
 When a puzzle shows the **R** stick, hold **R** or **Mouse5** and move the mouse. Keep the mouse still to hold the angle, or draw a circle to turn the stick. Let go to center it. **Mouse4** does the same for the left stick. With both held, the mouse moves the one pressed last, so you can set two sticks one at a time. The camera stands still meanwhile. The keys are `left_stick_drag` and `right_stick_drag`, and `stick_drag_range` is how far the mouse moves for a full stick (default 400).
+
+### Half-pressed triggers (safe drilling)
+
+A key presses a trigger all the way, but a few minigames want it held part of the way: the safe drill wants both triggers at different pressures. `F11` turns the trigger keys on and off:
+
+- `A` / `D` lower and raise the left trigger, the `Down` / `Up` arrows the right one. A trigger stays where it is when you let go of the key.
+- While they are on, those keys do not steer or press the D-pad, and the mouse buttons press no trigger.
+- `F11` again lets both triggers go. They are off at every start.
 
 ### Button prompts
 

@@ -20,7 +20,7 @@ writes the 1,000,000-slot DXIL to the replacement directory and the 2,097,152-sl
 `heap-2097152/` subdirectory. The loader selects the variant using the active heap size and shares the
 base file's binding declarations with the wide variant. If any installed replacement lacks a usable
 wide variant, the layer uses the 1,000,000-slot heap for the whole run. When packaging a build, copy
-the entire `target/shader-replace/` tree, including the subdirectories and the binding declarations.
+the entire `target/shader-replace/` tree, including the subdirectory and the binding declarations.
 
 Both layouts keep the layer's fixed-size slot shift and stride arrays. Their bounds are independent of
 the descriptor heap layout.
@@ -52,7 +52,7 @@ s0..s-1 space0
 To see it before writing anything, put the translator's own output for the program in a folder of its own under the
 replacement's name (it is saved by `VICTYX_SHADER_SAVE=<dir>` as `<hash>.<stage>.dxil`) and translate the
 program's console container offline
-with that folder named: `VICTYX_SHADER_REPLACE=<folder> victyx-engine translate <hash>.<stage>.cdxil
+with that folder named: `VICTYX_SHADER_REPLACE=<folder> victyx translate <hash>.<stage>.cdxil
 --pipelines --list`. The translated program's DXIL, disassembled, shows how it
 reads each binding.
 
@@ -138,7 +138,7 @@ The layer's own registers in `space1`, bound only when the translation declares 
 | `t254`, `u253` | title memory by address: the directory of 64 KiB pages and the fault notes (`SLOT_MEMORY`, `SLOT_FAULTS`; `emit/shader.rs`) |
 | `t252` | the lists of host view slots view tables are read through (`SLOT_TABLES`; "Descriptors") |
 | `t248`..`t251` | `RaytracingAccelerationStructure`: the host structure for the program's structure view k (`emit::sites::SLOT_RTAS`) |
-| `u252` | diagnostics builds: the ray-query comparison counters (`emit::sites::SLOT_RT_COUNTS`); a replacement that declares positions: its counters, in its `rt-counts/` build only ("The hit triangle's positions") |
+| `u252` | diagnostics builds: the ray-query comparison counters (`emit::sites::SLOT_RT_COUNTS`); a replacement that declares positions: its counters ("Ray tracing") |
 | `u248`..`u251` | a replacement that declares positions: the instance array of the top level at `t<248+k>` (`crate::rt::SLOT_INSTANCES`) |
 | `u254` | a replacement that declares positions: the pool of the triangles' positions (`crate::rt::SLOT_POOL`) |
 
@@ -207,6 +207,13 @@ RayQuery<RAY_FLAG_NONE> q; q.TraceRayInline(scene, flags, mask, ray); ...
   the walk tests, with the walk's comparison (a dword the program loads from its constants, or a literal in
   its code), ends the query with `Abort()` there, and gives the code after it the count and the cap flag the
   walk leaves. Each file's header has its sites' caps and the console addresses of their compares.
+- Forced opaque: the 25 closest-hit / bounce / distant-shadow programs listed in
+  `apps/victyx/tests/opaque_ray_queries.rs` trace every non-culled ray with `RAY_FLAG_FORCE_OPAQUE` in the
+  query's template flags and through `force_opaque(flags)` for `TraceRayInline`, which clears
+  `RAY_FLAG_FORCE_NON_OPAQUE` so the combined flags stay valid (the two existing `RAY_FLAG_CULL_NON_OPAQUE`
+  contact queries with empty `Proceed()` bodies keep `0x84`, as DXR forbids combining `FORCE_OPAQUE` with
+  `CULL_NON_OPAQUE`). Their non-opaque candidate walks hung NVIDIA GPUs (`0x887A0005` / `0x887A0006`);
+  opaque, the hardware walk gives back no triangle candidate and the candidate loop does not run.
 
 ### The hit triangle's positions
 
@@ -222,15 +229,10 @@ A view declared with `positions` adds to the interface:
   geometry g at `4 (G + 2) + 36 (first[g] + p)`: its three vertices' `float3` in the order of the triangle's
   indices, after the geometry's Transform3x4 (the bottom level's space, as `ObjectToWorld3x4` takes it). The
   vertices are decoded as D3D12 reads the build's format (a two-component format's z 0);
-- `u252 space1`, the counters: the replacement may add to the 16 dwords from byte 34000, under
-  `#ifdef VICTYX_RT_COUNTS` (below)
+- `u252 space1`, the counters: the replacement may add to the 16 dwords from byte 34000
   (`crate::rt::POSITION_COUNTS_AT`): per block b (0 to 3) at dword 3b lanes at its position test, 3b + 1 lanes
   with positions, 3b + 2 normals of length 0; at 12 lanes at the facing test, at 13 lanes passing it. The
-  diagnostics report prints them per frame. The build compiles a source that uses `VICTYX_RT_COUNTS` (itself or
-  through an include) twice: without it into the folder, and with `-DVICTYX_RT_COUNTS=1` into `rt-counts/` (and
-  `rt-counts/heap-2097152/`). Only a diagnostics build of the layer loads that variant, in place of the plain
-  one: a plain build adds nothing to the counters, and each build reads its own flavour whichever was built
-  last.
+  diagnostics report prints them per frame.
 
 All three are root UAVs (`RWByteAddressBuffer`), read only but the counters: the pool is written on one list
 and read on others, on both queues, so it stays in unordered access. Root views have no bounds: read an
@@ -285,22 +287,14 @@ and `.interface` files there (`apps/victyx/build.rs`, which says when a file is 
 dxc and flags), so `cargo build` of the program is enough and a file that fails fails the build. A launch
 refuses a source changed since the build. One file by hand, into a folder of one's own:
 dxc with the build script's flags (validated, so the container's digest is set, and
-reflection stripped). The build compiles with `-enable-16bit-types`: a replacement that uses `float16_t` (or another
-16-bit type) needs the device's native 16-bit shader operations (`D3D12_OPTIONS4.Native16BitShaderOpsSupported`),
-and on a device without them it is refused at its program's first use and the translation runs. A container compiled without
+reflection stripped). A container compiled without
 validation (`-Vd`, digest zero) is accepted: the layer sets the digest native D3D12 checks and says so in the
 log line.
-
-Replacements that include `view_heap_layout.hlsli` are compiled for both the 1,000,000-slot and
-2,097,152-slot view heaps. Copy the full built `shader-replace` directory alongside the executable,
-including the `heap-2097152` subdirectory. On a wide heap, seven portable lighting replacements use
-their translated shaders until a matching wide build is available.
 
 ## What the log says
 
 - `shader replacements` with the folder, the usable files, those with declared structure views, those with an
-  interface (`with_interface`), those with a counters variant (`with_counters`, diagnostics builds only) and the
-  refused files, at the first program looked up; before it, `shader replacement refused: <why>` for each file that is
+  interface (`with_interface`) and the refused files, at the first program looked up; before it, `shader replacement refused: <why>` for each file that is
   misnamed, not a DXIL container, of another stage than its name, or carries a root signature, and for each
   declaration refused.
 - `shader replaced` per program: hash, stage, file, size, `blake3` (of the bytes used), `vkd3d_hash` (the
@@ -311,9 +305,7 @@ their translated shaders until a matching wide build is available.
 - `shader does not translate: its replacement's interface is made from the console layout and its .interface
   file`, with that interface, before `shader replaced`, for a program that does not translate.
 - `shader replacement refused: it binds <binding>, which the host does not declare` at the program's first
-  use, or `it declares structure view k at ..., the translation at ...`, or `it uses native 16-bit types (float16_t)
-  and the host device has no native 16-bit shader operations` (after the startup warning `host device: no native
-  16-bit shader operations`): the translation runs instead.
+  use, or `it declares structure view k at ..., the translation at ...`: the translation runs instead.
 - Diagnostics report: in `host ray tracing, query programs per frame`, per program
   with declared views, `(a replacement with declared structure views)` and its views bound to a host top level,
   to the empty one, and its dispatches dropped before the host side was ready.

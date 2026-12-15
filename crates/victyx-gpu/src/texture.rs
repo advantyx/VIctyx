@@ -204,15 +204,21 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
         }
     };
     let first = list.first_use(placed as usize);
-    // Copied at the list's first use of the view and again after a write
-    // of the source in the list (its last use is then another than this
-    // read). The copy stands where the title reads the view: the source in
+    // Refresh on first use and whenever the source's write generation changes.
+    // A source SRV read between a write and this alias copy must not hide it.
+    // The copy stands where the title reads the view: the source in
     // a layout shaders read it in, which holds a copy's read
     // (`crate::barriers`); the view's own texture is one the title does
     // not track, in the common layout, which holds the copy's write.
-    let held = crate::resource::host_side(source).map(|(copy, _)| copy);
-    let written = held.as_ref().is_some_and(|copy| list.uses(source, copy, COPY_SOURCE));
-    if !first && !written {
+    let Some(to_copy) = crate::resource::host_copy(placed) else {
+        return false;
+    };
+    let Some((from_copy, _)) = crate::resource::host_side(source) else {
+        return false;
+    };
+    let written = list.uses(source, &from_copy, COPY_SOURCE);
+    let (alias_dirty, write_epoch) = list.alias_write_epoch(&to_copy, &from_copy);
+    if !first && !written && !alias_dirty {
         return true;
     }
     crate::list::uses(list, placed, COPY_DEST);
@@ -274,7 +280,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
             ),
         );
     }
-    let (there, back) = held.map(|copy| crate::barriers::read_copy_bracket(list, &copy)).unwrap_or_default();
+    let (there, back) = crate::barriers::read_copy_bracket(list, &from_copy);
     crate::barriers::record_textures(&list.list, &there);
     // SAFETY: an open list and live resources; the buffer is as big as
     // the footprints and rests in the common state between copies.
@@ -295,6 +301,7 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
             .ResourceBarrier(&[crate::host::transition(buffer, read, common)]);
     }
     crate::barriers::record_textures(&list.list, &back);
+    list.alias_refreshed(&to_copy, &from_copy, write_epoch);
     list.keep(buffer);
     true
 }
@@ -623,7 +630,6 @@ fn readable(at: usize, len: usize, all: bool) -> (usize, usize) {
 /// at the start of its memory, and their pages are mapped first), none of
 /// one not there. With neither the first nor the last page committed the
 /// answer is none without a look at the pages between (two queries).
-#[cfg(feature = "diagnostics")]
 pub(crate) fn mapped_bytes(at: *const u8, len: usize) -> u64 {
     use windows_sys::Win32::System::ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;

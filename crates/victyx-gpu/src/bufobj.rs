@@ -896,6 +896,27 @@ pub(crate) fn destination(at: usize, len: usize) {
     leave_over(at, len, Leave::CopyDest);
 }
 
+/// `VICTYX_WRITE_EARLY=1`: [`shader_writable`] takes effect.
+fn write_early() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| victyx_core::switch::on("VICTYX_WRITE_EARLY"))
+}
+
+/// A view shaders may write is about to be made of `[at, at + len)`, or a
+/// root view a shader writes bound there: the objects of the class leave it
+/// before the lookup that follows, which so finds their mirrored copies.
+///
+/// Leaving only once the write is declared (`crate::shadow::Shadow::gpu_writes`)
+/// is too late: the view already shows the uploaded copy, and the mirrored
+/// copy every later reader is given is made from title memory, which never
+/// receives what that first dispatch wrote.
+#[inline]
+pub(crate) fn shader_writable(at: usize, len: usize) {
+    if any() && write_early() {
+        leave_over(at, len, Leave::ShaderWrites);
+    }
+}
+
 /// Write locks opened on objects so far, counted after the object's own
 /// count ([`opened`]).
 static OPENED: AtomicU64 = AtomicU64::new(0);
@@ -977,16 +998,29 @@ pub(crate) enum Sent {
 /// `object`'s bytes, `bytes` (read from title memory now), go up to its
 /// copy for `why` (counted; the check takes their hash).
 pub(crate) fn sent(object: &Object, why: Sent, bytes: &[u8]) {
-    let (n, b) = match why {
-        Sent::First => (FIRST_USES, FIRST_BYTES),
-        Sent::Close => (CLOSES, CLOSE_BYTES),
-    };
-    add(n, 1);
-    add(b, bytes.len() as u64);
+    record_sent(object, why, bytes, bytes.len() as u64, true);
+}
+
+/// Like [`sent`] for [`Sent::Close`] when an incremental upload queued only
+/// `uploaded_len` dirty bytes of `full_bytes` (`0` skips the upload counters
+/// while still advancing the diagnostics hash check against `full_bytes`).
+pub(crate) fn sent_partial(object: &Object, full_bytes: &[u8], uploaded_len: u64) {
+    record_sent(object, Sent::Close, full_bytes, uploaded_len, uploaded_len > 0);
+}
+
+fn record_sent(object: &Object, why: Sent, full_bytes: &[u8], queued_len: u64, count: bool) {
+    if count {
+        let (n, b) = match why {
+            Sent::First => (FIRST_USES, FIRST_BYTES),
+            Sent::Close => (CLOSES, CLOSE_BYTES),
+        };
+        add(n, 1);
+        add(b, queued_len);
+    }
     #[cfg(feature = "diagnostics")]
-    check::sent(object, bytes);
+    check::sent(object, full_bytes);
     #[cfg(not(feature = "diagnostics"))]
-    let _ = object;
+    let _ = (object, full_bytes);
 }
 
 /// A list of a program that stores by address declared every copy in the
@@ -1986,5 +2020,32 @@ mod tests {
         assert_eq!(stale.len(), 1);
         assert!(table.meeting_scratch.capacity() >= capacity);
         assert!(Arc::ptr_eq(table.map.get(&0x3000).unwrap(), &replacement));
+    }
+
+    #[test]
+    fn sent_partial_counts_only_queued_bytes_and_keeps_full_hash() {
+        let obj = make_obj(0x4000, 1024, Heap::WcHeap, false);
+        let full = vec![0x5Au8; 1024];
+
+        let closes0 = EVER[CLOSES].load(Relaxed);
+        let bytes0 = EVER[CLOSE_BYTES].load(Relaxed);
+
+        // Zero queued bytes: neither close counter advances, while diagnostics still hashes `full`.
+        sent_partial(&obj, &full, 0);
+        assert_eq!(EVER[CLOSES].load(Relaxed), closes0);
+        assert_eq!(EVER[CLOSE_BYTES].load(Relaxed), bytes0);
+        #[cfg(feature = "diagnostics")]
+        assert_eq!(*obj.check.lock().unwrap(), Some((0, Some(check::hash(&full)))));
+
+        // Partial queued bytes: close count advances by 1, close bytes by queued_len only,
+        // and diagnostics still records the hash of the full slice.
+        let mut modified = full;
+        modified[1000] = 0xA5;
+        lock_event(&obj);
+        sent_partial(&obj, &modified, 256);
+        assert_eq!(EVER[CLOSES].load(Relaxed), closes0 + 1);
+        assert_eq!(EVER[CLOSE_BYTES].load(Relaxed), bytes0 + 256);
+        #[cfg(feature = "diagnostics")]
+        assert_eq!(*obj.check.lock().unwrap(), Some((1, Some(check::hash(&modified)))));
     }
 }

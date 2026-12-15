@@ -607,12 +607,33 @@ const BOUNDED: &[(&str, Bound)] = &[
 ];
 
 /// Whether an indirect dispatch of program `hash` is executed as the title
-/// made it, and why: every program but those of [`OVER`].
+/// made it, and why: every program but those of [`OVER`], and at a render
+/// size past [`TALL`] those whose bound nothing read says.
 pub(crate) fn bounded(hash: &str) -> Option<Bound> {
+    // (Without an upscaler of ours the title renders at the output's size, or less.)
+    bounded_at(hash, match crate::dlss::render_height() {
+        0 => crate::dlss::output_height(),
+        rows => rows,
+    })
+}
+
+/// The render height past which a record with a group for every 8x8 tile of
+/// the screen, or for a share of its pixels, may pass [`PART`] groups in x:
+/// the groups past it do not run, and the bottom of the screen keeps old or
+/// black tiles. Up to it no such record was seen, and parts are not free: a
+/// clamp, a barrier and [`IN_PARTS`] executions for each.
+const TALL: u32 = 1500;
+
+/// [`bounded`] at a render height of `rows`.
+fn bounded_at(hash: &str, rows: u32) -> Option<Bound> {
     if OVER.binary_search(&hash).is_ok() {
         return None;
     }
-    Some(BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)).map_or(Bound::Unread, |i| BOUNDED[i].1))
+    match BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)) {
+        Ok(i) => Some(BOUNDED[i].1),
+        Err(_) if rows > TALL => None,
+        Err(_) => Some(Bound::Unread),
+    }
 }
 
 /// Diagnostics: in `list`, before the execution of the record at `src` of a
@@ -1096,6 +1117,19 @@ mod clamp_shader_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A program whose bound is read keeps its way at every size; one nothing says anything of is
+    /// executed in parts only where a tile list of the screen may pass a dimension's groups.
+    #[test]
+    fn unread_programs_go_in_parts_at_tall_renders_only() {
+        let (over, read, unread) = (OVER[0], BOUNDED[0].0, "0000000000000000");
+        for rows in [0, 1080, 1440, TALL, 2160] {
+            assert_eq!(bounded_at(over, rows), None);
+            assert_eq!(bounded_at(read, rows), Some(BOUNDED[0].1));
+        }
+        assert_eq!(bounded_at(unread, TALL), Some(Bound::Unread));
+        assert_eq!(bounded_at(unread, 2160), None);
+    }
 
     /// The groups in x of the records the clamp writes in parts for a
     /// dispatch of `given` groups (one in y and z), as `SOURCE` makes

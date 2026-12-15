@@ -166,27 +166,39 @@ extern "system" fn WaitForSingleObjectEx(handle: HANDLE, timeout_ms: u32, alerta
     )
 }
 
-/// VIctyx: the priority the title's threads that ask for "highest" get
-/// instead (`VICTYX_TITLE_HIGHEST=<-2..2>`, unset: as asked). On a PC of six
-/// cores the title's six or seven "highest" job threads poll every core and
-/// the threads that record and submit the frame wait for a processor: Old
-/// Wolf (bymsec/victory-rx580, `VICTORY_TITLE_HIGHEST=-1`, written anew
-/// here) measured frozen stretches of 2 to 17 s gone with them below normal.
+/// The priority the title's threads that ask for "highest" get instead
+/// (`VICTYX_TITLE_HIGHEST=<-2..2>`; unset, [`highest_for`] the processors they
+/// run on). On a PC of six cores the title's six or seven "highest" job
+/// threads poll every core, and the threads that record and submit the frame
+/// wait for a processor. The audio threads ask for "time critical", which is
+/// left as it is.
 fn title_highest() -> Option<i32> {
     static VALUE: OnceLock<Option<i32>> = OnceLock::new();
     *VALUE.get_or_init(|| {
-        let value = std::env::var("VICTYX_TITLE_HIGHEST").ok()?.trim().parse::<i32>().ok()?.clamp(-2, 2);
-        tracing::info!(value, "the title's \"highest\" threads run at this priority instead (VICTYX_TITLE_HIGHEST)");
+        let asked = std::env::var("VICTYX_TITLE_HIGHEST").ok().and_then(|v| v.trim().parse::<i32>().ok());
+        let processors = super::placement::title_processors()
+            .or_else(|| std::thread::available_parallelism().ok().map(|n| n.get()));
+        let value = asked.map(|v| v.clamp(-2, HIGHEST)).or_else(|| highest_for(processors?))?;
+        tracing::info!(value, processors, "the title's \"highest\" threads run at this priority instead (VICTYX_TITLE_HIGHEST)");
         Some(value)
     })
+}
+
+/// `THREAD_PRIORITY_HIGHEST`.
+const HIGHEST: i32 = 2;
+
+/// What "highest" becomes by default on `processors` logical processors: one
+/// step lower on twelve or fewer, as asked on more.
+fn highest_for(processors: usize) -> Option<i32> {
+    const ABOVE_NORMAL: i32 = 1;
+    (processors <= 12).then_some(ABOVE_NORMAL)
 }
 
 /// How many of the title's threads asked for "highest" and got [`title_highest`].
 static LOWERED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// The title's `SetThreadPriority`, installed only with `VICTYX_TITLE_HIGHEST`.
+/// The title's `SetThreadPriority`, installed only where [`title_highest`] says another priority.
 extern "system" fn SetThreadPriority(thread: HANDLE, priority: i32) -> i32 {
-    const HIGHEST: i32 = 2;
     let priority = match (priority, title_highest()) {
         (HIGHEST, Some(instead)) => {
             if LOWERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 16 {
@@ -226,6 +238,13 @@ mod tests {
     use windows_sys::Win32::System::Threading::{
         CreateEventW, CreateMutexW, ReleaseMutex, SetEvent,
     };
+
+    #[test]
+    fn highest_is_one_step_lower_on_six_cores() {
+        assert_eq!(highest_for(8), Some(1));
+        assert_eq!(highest_for(12), Some(1));
+        assert_eq!(highest_for(16), None);
+    }
 
     #[test]
     fn spin_setting_is_off_by_default_and_bounded() {

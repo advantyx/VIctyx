@@ -1338,19 +1338,19 @@ namespace VIctyx
                     if (Directory.Exists(System.IO.Path.Combine(saves, part))) CopyDir(System.IO.Path.Combine(saves, part), System.IO.Path.Combine(title, part));
 
             var line = string.Join(" ", args.Select(Quote));
-            var psi = new ProcessStartInfo { UseShellExecute = false, WorkingDirectory = binDir };
-            if (On("ShowLog")) { psi.FileName = victyx; psi.Arguments = line; psi.CreateNoWindow = false; logFile = ""; }
-            else
+            var psi = new ProcessStartInfo { UseShellExecute = false, WorkingDirectory = binDir, FileName = victyx, Arguments = line };
+            logFile = "";
+            if (!On("ShowLog"))
             {
                 Directory.CreateDirectory(System.IO.Path.Combine(data, "logs"));
+                // The engine writes it itself, so it goes on if this window is closed.
                 logFile = System.IO.Path.Combine(data, @"logs\last-run.log");
-                psi.FileName = System.IO.Path.Combine(Environment.SystemDirectory, "cmd.exe");
-                psi.Arguments = "/d /s /c \"" + Quote(victyx) + " " + line + " > " + Quote(logFile) + " 2>&1\"";
                 psi.CreateNoWindow = true;
             }
             foreach (var k in psi.EnvironmentVariables.Keys.Cast<string>().Where(k => k.StartsWith("VICTYX_", StringComparison.OrdinalIgnoreCase)).ToList())
                 psi.EnvironmentVariables.Remove(k);
             foreach (var kv in env) psi.EnvironmentVariables[kv.Key] = kv.Value;
+            if (logFile != "") psi.EnvironmentVariables["VICTYX_LOG_FILE"] = logFile;
             started = Process.Start(psi);
             startedAt = DateTime.Now;
             note.Text = deepSide != null ? "Deep tune: start " + (deepDone.Count + 1) + " of " + (deepDone.Count + deepToRun.Count + 1) + ". The game plays by itself; leave the pad and keyboard alone." : tune ? "Tune: load your game as usual. " + TuneLaps() + " laps follow by themselves (about " + TuneMinutes() + " minutes); close the game after the last, and what was faster is kept here." : benchmark ? "Benchmark: load your game as usual. The lap starts by itself and its result is shown at its end and here." : "Starting…";
@@ -1737,7 +1737,7 @@ namespace VIctyx
             {
                 var d = DataDir();
                 Directory.CreateDirectory(d);
-                Process.Start("explorer.exe", Quote(d));
+                Process.Start(new ProcessStartInfo { FileName = d, UseShellExecute = true });
             };
             Find<Button>("GoButton").Click += delegate { if (UpscalerThere()) Launch(); };
             Find<Button>("BenchButton").Click += delegate { Launch(true); };

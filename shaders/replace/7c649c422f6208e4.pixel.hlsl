@@ -220,19 +220,9 @@ void frag_main()
     precise float _34 = _648 * _33;
     float _748 = ((_648 == 0.0f) || (_33 == 0.0f)) ? 0.0f : _34;
     float4 _760 = heap_tex2d(min(_9.Load(((_499 + 1216u) >> 5u) << 2u), NULL_SLOT)).Sample(_13, float2(TEXCOORD.x, TEXCOORD.y));
-#ifdef MOTION_BLUR_COMPOSITE
-    // 6318f669e4f17d65 alone: table B +0x140 at the pixel, level 0 (its console 0x180), over the
-    // colour of B +0x4c0 (0x198-0x1ac): rgb + (1 - a) * colour.
-    float4 blurred = heap_tex2d(min(_9.Load(((_499 + 320u) >> 5u) << 2u), NULL_SLOT)).SampleLevel(_14, float2(TEXCOORD.x, TEXCOORD.y), 0.0f);
-    precise float sharp = 1.0f - blurred.w;
-    float _761 = mad(sharp, _760.x, blurred.x);
-    float _762 = mad(sharp, _760.y, blurred.y);
-    float _763 = mad(sharp, _760.z, blurred.z);
-#else
     float _761 = _760.x;
     float _762 = _760.y;
     float _763 = _760.z;
-#endif
     float _769 = CB1(800);
     uint _770 = asuint(_769);
     uint _776 = min(_9.Load(_523), NULL_SLOT);

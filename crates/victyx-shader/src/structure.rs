@@ -1029,6 +1029,92 @@ impl Bools {
         let forced = self.forced_vars(known);
         self.given_with(b, forced.as_deref())
     }
+
+    /// What `b` costs as code: nothing for a constant, one for an atom, two for its negation,
+    /// else a step for each node and one more (an atom beats any function of several).
+    fn cost(&self, b: Bool) -> usize {
+        if b <= Bool::TRUE {
+            return 0;
+        }
+        match self.nodes[b.0 as usize] {
+            (_, Bool::FALSE, Bool::TRUE) => 1,
+            (_, Bool::TRUE, Bool::FALSE) => 2,
+            _ => self.uncached_ops(b, 4096, |_| false) + 1,
+        }
+    }
+
+    /// Whether the table has room for `more` nodes.
+    fn roomy(&self, more: usize) -> bool {
+        !self.overflow && self.nodes.len() + more < MAX_NODES
+    }
+
+    /// `b` as cheap code that gives its answer wherever `known` holds, and any answer
+    /// elsewhere: past [`Self::given`], which replaces the atoms `known` decides alone, a
+    /// condition over several atoms that `known` settles together (`c & (!x | y)` where
+    /// `!x | y` holds is `c`). The result depends only on atoms `b` depends on, so it can be
+    /// computed where `b` can. `b` itself where nothing cheaper is found within the budget.
+    fn settled(&mut self, b: Bool, known: Bool) -> Bool {
+        if b <= Bool::TRUE || known <= Bool::TRUE || !self.roomy(8192) {
+            return b;
+        }
+        let atoms: Set<u32> = self.vars(known).into_iter().collect();
+        if !self.vars(b).iter().any(|v| atoms.contains(v)) {
+            return b;
+        }
+        let (mut budget, mut memo) = (256usize, Map::default());
+        let r = self.settle(b, known, &atoms, &mut budget, &mut memo, &mut Meets::default());
+        if !self.overflow && r != b && self.cost(r) < self.cost(b) { r } else { b }
+    }
+
+    fn settle(
+        &mut self,
+        f: Bool,
+        known: Bool,
+        atoms: &Set<u32>,
+        budget: &mut usize,
+        memo: &mut Map<(Bool, Bool), Bool>,
+        meets: &mut Meets,
+    ) -> Bool {
+        if f <= Bool::TRUE || known <= Bool::TRUE || !self.roomy(4096) {
+            return f;
+        }
+        if let Some(&r) = memo.get(&(f, known)) {
+            return r;
+        }
+        if *budget == 0 {
+            return f;
+        }
+        *budget -= 1;
+        for (holds, r) in [(false, Bool::TRUE), (true, Bool::FALSE)] {
+            if !self.meet_within(&[(known, true), (f, holds)], 64, meets) {
+                memo.insert((f, known), r);
+                return r;
+            }
+        }
+        let (v, lo, hi) = self.nodes[f.0 as usize];
+        let (known_lo, known_hi) = if atoms.contains(&v) {
+            let known_lo = self.restrict(known, v, false, &mut Map::default());
+            let known_hi = self.restrict(known, v, true, &mut Map::default());
+            (known_lo, known_hi)
+        } else {
+            (known, known)
+        };
+        let r = match (known_lo, known_hi) {
+            (Bool::FALSE, Bool::FALSE) => f,
+            (Bool::FALSE, _) => self.settle(hi, known_hi, atoms, budget, memo, meets),
+            (_, Bool::FALSE) => self.settle(lo, known_lo, atoms, budget, memo, meets),
+            _ => {
+                let lo = self.settle(lo, known_lo, atoms, budget, memo, meets);
+                let hi = self.settle(hi, known_hi, atoms, budget, memo, meets);
+                self.mk(v, lo, hi)
+            }
+        };
+        if self.overflow {
+            return f;
+        }
+        memo.insert((f, known), r);
+        r
+    }
 }
 
 /// The lane booleans of a [`Bools`] in the opposite variable order, the latest atom at
@@ -1187,9 +1273,19 @@ pub struct Structured {
     /// in EXEC at the branch: after the region a wave the console took past it would have
     /// lanes it does not have on the console.
     pub leaks: HashSet<usize>,
+    /// Per vector instruction (block, index) that reads a lane mask as a select's condition or
+    /// a carry: the mask as cheaper code with the same bit in every lane the instruction runs
+    /// ([`Bools::settled`], [`Self::mask_at`]).
+    uses: Map<(usize, usize), Bool>,
 }
 
 impl Structured {
+    /// The lane's bit of mask `low` as the vector instruction at (`block`, `inst`) reads it:
+    /// the mask's own ([`Self::masks`]) in every lane that runs the instruction.
+    pub(crate) fn mask_at(&self, block: usize, inst: usize, low: Value) -> Option<Bool> {
+        self.uses.get(&(block, inst)).or_else(|| self.masks.get(&low)).copied()
+    }
+
     pub(crate) fn mask_bits(&self, low: Value, high: Option<Value>) -> Option<Bool> {
         match high {
             Some(high) => self.paired_masks.get(&(low, high)),
@@ -1607,7 +1703,8 @@ impl<'a> Lanes<'a> {
         let mut forced_cache: Map<Bool, Option<Vec<u8>>> = Map::default();
         let mut gcache: Map<(Bool, Bool), Option<Bool>> = Map::default();
         let mut bdd_seen: Set<(Bool, Bool)> = Set::default();
-        let guards = blocks
+        let simplify = crate::emit::mask_simplify();
+        let guards: Vec<Vec<Option<Bool>>> = blocks
             .iter()
             .enumerate()
             .map(|(n, block)| {
@@ -1626,7 +1723,8 @@ impl<'a> Lanes<'a> {
                                 None
                             } else {
                                 let f = forced_cache.entry(cn).or_insert_with(|| b.forced_vars(cn));
-                                Some(b.given_with(e, f.as_deref()))
+                                let g = b.given_with(e, f.as_deref());
+                                Some(if simplify { b.settled(g, cn) } else { g })
                             }
                         }),
                     })
@@ -1646,7 +1744,8 @@ impl<'a> Lanes<'a> {
                     let cn = cond[n];
                     let when = *when_cache.entry((w, cn)).or_insert_with(|| {
                         let f = forced_cache.entry(cn).or_insert_with(|| b.forced_vars(cn));
-                        b.given_with(w, f.as_deref())
+                        let when = b.given_with(w, f.as_deref());
+                        if simplify { b.settled(when, cn) } else { when }
                     });
                     LaneExit::Branch {
                         when,
@@ -1673,6 +1772,8 @@ impl<'a> Lanes<'a> {
         }
         self.masks.retain(|k, _| !split.contains(&k.0));
         self.active.retain(|lo| !split.contains(lo));
+        let masks: HashMap<Value, Bool> = self.masks.iter().map(|(&(lo, _), &m)| (lo, m)).collect();
+        let uses = if simplify { self.uses(&masks, &guards, execs, cond) } else { Map::default() };
         let mut left = HashMap::new();
         let mut revived = HashSet::new();
         let mut leaks = HashSet::new();
@@ -1751,11 +1852,12 @@ impl<'a> Lanes<'a> {
             }
             left.insert(site.block, self.b.given(gone, cond[site.block]));
         }
-        if !sites.is_empty() && self.b.overflow {
+        if self.b.overflow {
             return Err(TOO_LARGE);
         }
         Ok(Structured {
-            masks: self.masks.iter().map(|(&(lo, _), &m)| (lo, m)).collect(),
+            masks,
+            uses,
             highs: self
                 .masks
                 .keys()
@@ -1781,6 +1883,59 @@ impl<'a> Lanes<'a> {
             guards,
             reach: cond.to_vec(),
         })
+    }
+
+    /// [`Structured::uses`]: what is known at a read is what every lane that enters the block
+    /// has, and its EXEC bit where the instruction is guarded by it.
+    fn uses(
+        &mut self,
+        masks: &HashMap<Value, Bool>,
+        guards: &[Vec<Option<Bool>>],
+        execs: &[Vec<Option<Bool>>],
+        cond: &[Bool],
+    ) -> Map<(usize, usize), Bool> {
+        let mut uses = Map::default();
+        let mut done: Map<(Bool, Bool), Bool> = Map::default();
+        for (n, block) in self.p.blocks.iter().enumerate() {
+            let reach = cond[n];
+            if reach == Bool::FALSE {
+                continue;
+            }
+            for (i, inst) in block.insts.iter().enumerate() {
+                let Fields::Valu(v) = &inst.fields else { continue };
+                let name = inst.name();
+                let low = if name == "v_cndmask_b32" || name.contains("_co_ci_") {
+                    match v.src.get(2) {
+                        Some(&Operand::Scalar { code, .. }) if code != NULL => inst.read(Reg::S(code)),
+                        _ => None,
+                    }
+                } else if name.starts_with("v_div_fmas_") {
+                    inst.read(Reg::S(VCC))
+                } else {
+                    None
+                };
+                let Some(&m) = low.and_then(|low| masks.get(&low)) else { continue };
+                if m <= Bool::TRUE || !self.b.roomy(8192) {
+                    continue;
+                }
+                let known = match (guards[n][i], execs[n][i]) {
+                    (Some(_), Some(exec)) => self.b.and(reach, exec),
+                    _ => reach,
+                };
+                let b = &mut self.b;
+                let settled = *done.entry((m, known)).or_insert_with(|| {
+                    if known == Bool::FALSE {
+                        return m;
+                    }
+                    let m = b.given(m, known);
+                    b.settled(m, known)
+                });
+                if settled != m {
+                    uses.insert((n, i), settled);
+                }
+            }
+        }
+        uses
     }
 
     fn key(&self, value: impl Fn(Reg) -> Option<Value>, code: u8) -> Option<Key> {
@@ -2653,6 +2808,60 @@ mod tests {
                 assert_eq!(b.given(f, known), want, "given wrapper({f:?}, {known:?})");
             }
         }
+    }
+
+    /// [`Bools::settled`] answers as the function wherever what is known holds, with atoms of
+    /// the function only and never at a higher cost, and takes out a clause of several atoms.
+    #[test]
+    fn settled_agrees_where_known_holds() {
+        let eval = |b: &Bools, f: Bool, lanes: u32| {
+            let mut cur = f;
+            loop {
+                let (v, lo, hi) = b.nodes[cur.0 as usize];
+                if v == TERMINAL {
+                    return cur == Bool::TRUE;
+                }
+                cur = if lanes >> v & 1 != 0 { hi } else { lo };
+            }
+        };
+        let mut b = Bools::new();
+        let atoms: Vec<Bool> = (0..7u32).map(|i| b.atom(Atom::Uniform(Value(i)), i as usize)).collect();
+        let (x, y, c) = (atoms[0], atoms[1], atoms[5]);
+        let nx = b.not(x);
+        let clause = b.or(nx, y);
+        let known = b.and(clause, atoms[6]);
+        let f = b.and(clause, c);
+        assert_eq!(b.given(f, known), f, "no atom is decided alone");
+        assert_eq!(b.settled(f, known), c, "the clause goes");
+
+        let mut state = 0xA076_1D64_78BD_642Fu64;
+        let mut pool = atoms;
+        for _ in 0..80 {
+            let (x, y) = (pool[next(&mut state) as usize % pool.len()], pool[next(&mut state) as usize % pool.len()]);
+            let r = match next(&mut state) % 4 {
+                0 => b.and(x, y),
+                1 => b.or(x, y),
+                2 => b.not(x),
+                _ => b.xor(x, y),
+            };
+            pool.push(r);
+        }
+        let mut cheaper = 0;
+        for &known in pool.iter().take(60) {
+            for &f in pool.iter().take(60) {
+                let r = b.settled(f, known);
+                let of: Vec<u32> = b.vars(f);
+                assert!(b.vars(r).iter().all(|v| of.contains(v)));
+                assert!(b.cost(r) <= b.cost(f));
+                cheaper += usize::from(r != f);
+                for lanes in 0..1 << 7 {
+                    if eval(&b, known, lanes) {
+                        assert_eq!(eval(&b, r, lanes), eval(&b, f, lanes), "{f:?} where {known:?}");
+                    }
+                }
+            }
+        }
+        assert!(cheaper > 100, "{cheaper}");
     }
 
     /// The bounded `ite` keeps the operand canonicalisation the specialised `and`, `or`

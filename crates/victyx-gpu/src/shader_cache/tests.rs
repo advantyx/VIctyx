@@ -81,7 +81,7 @@ fn base_settings() -> SettingsKeyInputs<'static> {
         view_title_limit: 524_288,
         host_uses_wave32: true,
         bvh_fences_enabled: false,
-        packed_shifts: true,
+        packed_shifts: false,
         heap_first_lane_enabled: false,
         coherent_views_enabled: false,
         loop_exit: false,
@@ -96,6 +96,9 @@ fn base_settings() -> SettingsKeyInputs<'static> {
         loop_report: false,
         mesh_edge_flags: false,
         ps_keep_waterfall_enabled: false,
+        barycentrics_emulated: false,
+        host_is_intel: false,
+        intel_forms: 0,
         extra_switches: &EMPTY_SWITCHES,
     }
 }
@@ -134,6 +137,7 @@ fn minimal_shader() -> HostShader {
         lds_meetings: [0, 0],
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
+        direct_constants: Vec::new(),
     }
 }
 
@@ -174,6 +178,7 @@ fn sample_shader(seed: u8) -> HostShader {
         lds_meetings: [2 + s, 1 + s],
         constant_reads: vec![(seed, 4, 64 + s, 1)],
         slot_views: vec![(seed, victyx_shader::emit::EVERY_ENTRY)],
+        direct_constants: Vec::new(),
     }
 }
 
@@ -1150,6 +1155,10 @@ fn encode_decode_full_roundtrip_all_fields_and_variants() {
                 (255, u32::MAX, u32::MAX - 1, 99),
             ],
             slot_views: vec![(0, 0), (12, 34), (255, victyx_shader::emit::EVERY_ENTRY)],
+            direct_constants: vec![
+                DirectConstant { root_slot: emit::SLOT_DIRECT_BASE, table_param: 3, entry: 7, end: 64 },
+                DirectConstant { root_slot: emit::SLOT_DIRECT_BASE + 1, table_param: 0, entry: 0, end: 1 << 16 },
+            ],
         };
 
         let encoded = encode(&rich);
@@ -1291,11 +1300,24 @@ fn decode_rejects_corrupt_truncated_trailing_and_out_of_range_inputs() {
     bad_sv_slot[sv_offset..sv_offset + 4].copy_from_slice(&256u32.to_le_bytes());
     assert_eq!(decode(&bad_sv_slot), None);
 
+    // The slot of a table constant view's root SRV is one of theirs, and the bytes read
+    // are what the host keeps readable.
+    for (direct, good) in [
+        (DirectConstant { root_slot: emit::SLOT_DIRECT_BASE, table_param: 1, entry: 2, end: 1 << 16 }, true),
+        (DirectConstant { root_slot: emit::SLOT_TABLES, table_param: 1, entry: 2, end: 16 }, false),
+        (DirectConstant { root_slot: emit::SLOT_DIRECT_BASE, table_param: 1, entry: 2, end: 0 }, false),
+        (DirectConstant { root_slot: emit::SLOT_DIRECT_BASE, table_param: 1, entry: 2, end: (1 << 16) + 1 }, false),
+    ] {
+        let mut s = minimal_shader();
+        s.direct_constants.push(direct);
+        assert_eq!(decode(&encode(&s)).is_some(), good, "{direct:?}");
+    }
+
     // 8. Huge count `u32::MAX` across every length-prefixed list/vector in the
-    // 104-byte minimal encoding must fail fast without panic or OOM.
+    // 108-byte minimal encoding must fail fast without panic or OOM.
     let minimal_bytes = encode(&minimal_shader());
-    assert_eq!(minimal_bytes.len(), 104);
-    for count_offset in [8usize, 12, 16, 20, 24, 28, 32, 36, 40, 56, 60, 100] {
+    assert_eq!(minimal_bytes.len(), 108);
+    for count_offset in [8usize, 12, 16, 20, 24, 28, 32, 36, 40, 56, 60, 64, 104] {
         let mut huge = minimal_bytes.clone();
         huge[count_offset..count_offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(
@@ -1552,6 +1574,7 @@ fn scoped_rules_invalidation_preserves_unaffected_cache_entries() {
             lds_meetings: [0, 0],
             constant_reads: Vec::new(),
             slot_views: Vec::new(),
+            direct_constants: Vec::new(),
         }
     };
 
@@ -1633,7 +1656,7 @@ fn resolved_host_settings_change_both_keys() {
         assert_ne!(build_digest(&BuildKeyInputs { settings, ..base }), build_digest(&base));
     };
     check(SettingsKeyInputs { bvh_fences_enabled: true, ..base.settings });
-    check(SettingsKeyInputs { packed_shifts: false, ..base.settings });
+    check(SettingsKeyInputs { packed_shifts: true, ..base.settings });
     check(SettingsKeyInputs { heap_first_lane_enabled: true, ..base.settings });
     check(SettingsKeyInputs { coherent_views_enabled: true, ..base.settings });
     check(SettingsKeyInputs { loop_exit: true, ..base.settings });
@@ -1641,6 +1664,9 @@ fn resolved_host_settings_change_both_keys() {
     check(SettingsKeyInputs { defer_pixel_discards: true, ..base.settings });
     check(SettingsKeyInputs { single_return: true, ..base.settings });
     check(SettingsKeyInputs { no_live_quads: Some("all"), ..base.settings });
+    check(SettingsKeyInputs { barycentrics_emulated: true, ..base.settings });
+    check(SettingsKeyInputs { host_is_intel: true, ..base.settings });
+    check(SettingsKeyInputs { intel_forms: 1, ..base.settings });
 }
 
 #[allow(dead_code)]
@@ -1734,6 +1760,7 @@ fn sample_shader_and_meta() -> (HostShader, NativeMeta) {
         lds_meetings: [4, 2],
         constant_reads: vec![(0, 1, 64, 1)],
         slot_views: vec![(1, 0), (2, u32::MAX)],
+        direct_constants: Vec::new(),
     };
     let meta = NativeMeta {
         used: vec![

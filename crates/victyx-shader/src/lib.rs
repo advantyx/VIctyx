@@ -96,9 +96,11 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/bitcode/opt/remat.rs"),
         include_str!("emit/bitcode/opt/nest.rs"),
         include_str!("emit/bitcode/opt/tails.rs"),
+        include_str!("emit/bitcode/opt/values.rs"),
         include_str!("emit/bitcode/opt/classes.rs"),
         include_str!("emit/by_hash.rs"),
         include_str!("emit/container.rs"),
+        include_str!("emit/fences.rs"),
         include_str!("emit/halves.rs"),
         include_str!("emit/lower.rs"),
         include_str!("emit/lower/dot.rs"),
@@ -141,11 +143,12 @@ pub fn scoped_sources() -> &'static [&'static str] {
 
 /// Crate source files outside shader translation (`emit::translate` /
 /// `emit::translate_quad_masked`): offline tests, host D3D12 test runner,
-/// DXIL validator wrapper, the synthetic geometry shader `rect_list_gs`, the
-/// translations of `emit/partial_wave_tests.rs`, and
+/// DXIL validator wrapper, the synthetic geometry shaders `rect_list_gs` and
+/// `barycentric_gs`, the translations of `emit/partial_wave_tests.rs`, and
 /// `ir.rs`'s tests (`ir/tests.rs`, compiled by tests only).
 pub fn aux_sources() -> &'static [&'static str] {
     &[
+        include_str!("emit/bary_gs.rs"),
         include_str!("emit/buffer_tests.rs"),
         include_str!("emit/host.rs"),
         include_str!("emit/partial_wave_tests.rs"),
@@ -156,39 +159,14 @@ pub fn aux_sources() -> &'static [&'static str] {
     ]
 }
 
-/// Sources that can alter a warm pipeline: all translator sources and rule
-/// data, plus the synthetic geometry shader used by pipeline creation.
-pub fn manifest_sources() -> &'static [&'static str] {
-    static SOURCES: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
-        let data = [
-            include_str!("emit/by_hash/alike.rs"),
-            include_str!("emit/by_hash/batched_lane_reads.rs"),
-            include_str!("emit/by_hash/bounded_scalar_reads.rs"),
-            include_str!("emit/by_hash/chosen_samplers.rs"),
-            include_str!("emit/by_hash/code.rs"),
-            include_str!("emit/by_hash/counted_views.rs"),
-            include_str!("emit/by_hash/defrag_scan.rs"),
-            include_str!("emit/by_hash/exchanged_adds.rs"),
-            include_str!("emit/by_hash/fog_tile_bounds.rs"),
-            include_str!("emit/by_hash/half_wave_lds.rs"),
-            include_str!("emit/by_hash/idle_lds_reads.rs"),
-            include_str!("emit/by_hash/ordered_views.rs"),
-            include_str!("emit/by_hash/own_barriers.rs"),
-            include_str!("emit/by_hash/rounded_point_samples.rs"),
-            include_str!("emit/by_hash/rules.rs"),
-            include_str!("emit/by_hash/stripped_gone.rs"),
-            include_str!("emit/by_hash/whole.rs"),
-            include_str!("emit/sites/table.rs"),
-        ];
-        sources()
-            .iter()
-            .chain(scoped_sources())
-            .copied()
-            .chain([RECT_SOURCE])
-            .chain(data)
-            .collect()
-    });
-    &SOURCES
+/// The synthetic rectangle-list geometry shader's source (`emit/rect.rs`):
+/// pipeline creation adds it to a pipeline drawing rectangles, so the warm
+/// manifest keys only those pipelines by it (`victyx-gpu`
+/// `pipeline::manifest::entry_scope`). The translator's other inputs reach
+/// the warm manifest through [`sources`] and, per program,
+/// [`emit::rules_for`].
+pub fn rect_source() -> &'static str {
+    RECT_SOURCE
 }
 
 /// The switches the translation of a shader reads (`VICTYX_...`): part of
@@ -197,12 +175,15 @@ pub const SWITCHES: &[&str] = &[
     "VICTYX_BVH_FENCES",
     "VICTYX_COHERENT_VIEWS",
     "VICTYX_DEFER_DISCARDS",
+    "VICTYX_GROUP_SYNC",
     "VICTYX_HEAP_FIRST_LANE",
     "VICTYX_HOST_WAVE",
     "VICTYX_JOIN_EDGES",
     "VICTYX_BRANCH_SELECT",
     "VICTYX_LOOP_EXIT",
+    "VICTYX_LOOP_GUARD",
     "VICTYX_LOOP_REPORT",
+    "VICTYX_MASK_SIMPLIFY",
     "VICTYX_MINMAX_EQUAL",
     "VICTYX_MESH_EDGE_FLAGS",
     "VICTYX_NATIVE_HALF",
@@ -214,5 +195,7 @@ pub const SWITCHES: &[&str] = &[
     "VICTYX_PS_KEEP_WATERFALL",
     "VICTYX_SHADER_LOOP_LIMIT",
     "VICTYX_SHADER_OPT",
+    "VICTYX_SHORT_GUARDS",
+    "VICTYX_SITE_FENCES",
     "VICTYX_SOFT_RT",
 ];

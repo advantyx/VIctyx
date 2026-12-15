@@ -294,14 +294,18 @@ fn fixtures() -> Vec<(&'static str, u32, NativeProgram, Vec<u8>)> {
 
 #[test]
 fn wave32_and_wave64_dxil_parity() {
+    // The compute fixtures take their raw views through a table (a
+    // RootType::Table UAV), so the t253 shift adds one t253 load
+    // per view and their DXIL grows; the pixel fixtures have no tabled raw
+    // view and are unchanged.
     const EXPECTED: &[(&str, usize, &str)] = &[
-        ("cs_w32_loop", 2452, "da216c8c05dce3f8119472a73eaa4ffb59a19c55a5c2d26b546c9997c32368bc"),
-        ("cs_w32_skip_join", 2696, "b66fbef0c8a86f3e5a3504bfd4e4bfc9ec149ddbee29aa4d19a3cef52fe6cda8"),
-        ("cs_w64_skip_join_h32", 2672, "c480b3fb3c1475e2677d931597124cd373e502f174e09e1ef961144088276479"),
-        ("cs_w64_skip_join_h64", 2688, "0403aad79c38c17fd00a0e21ac99966be9f1599cc3e60a24b579f32ea540b69f"),
-        ("cs_w64_early_out_h32", 2644, "5e3afcc8123f86570e4495e9f83e4295d66a14625e36cb671cb404bd3b543a5e"),
-        ("cs_w32_large", 4756, "39b300f3358234f226c2fccf72da7752d5b59926d48f2b83983d77f1508ce20f"),
-        ("cs_w64_large_h32", 3532, "93c16aea751a4cd67e0a7a3872c9cbad1e900434a19488a872c64ee29aaed887"),
+        ("cs_w32_loop", 2612, "96c4d4e3a34f484151322883af6f73569f7d3dc6e1ebaeb8f4d613f28d22a8fc"),
+        ("cs_w32_skip_join", 2896, "e3f4cf7a3ee8708811563c016fb7c532887d2b167a9e3ada8f60d7947802354a"),
+        ("cs_w64_skip_join_h32", 2872, "f11e18ec561fb18c69386f0afba9b42eeccecb99778a098b239300ee92496eb3"),
+        ("cs_w64_skip_join_h64", 2888, "d9840a8404ba313d2ec8ee8957b373fb3d0165ce1231afc07a19c8c8f8ad0128"),
+        ("cs_w64_early_out_h32", 2844, "fe1ca82666fdf19d781d63899e040fd7005fbd91c2f024ba83c99c5a72abc079"),
+        ("cs_w32_large", 5304, "d166fc9e8da985394c54d143d451ab8bd35396d55ccdb5079b63a7a11d6d5a94"),
+        ("cs_w64_large_h32", 3924, "d6940a36af50970285cd2ce614596e2f36aba1ce08893c0924dfa3e139589734"),
         ("ps_w32_lane", 1494, "bb922f5ca64c3f48a61dad86799240e57e7cb8f458862ad383876149df4523f3"),
         ("ps_w64_lane", 1502, "84ca8b7aea1d5915d9cf495d30404b1ae735e0e2117b0b8844d196693b146b8e"),
     ];

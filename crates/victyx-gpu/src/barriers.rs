@@ -197,6 +197,7 @@ struct TextureRecord {
 const ALL_SUBRESOURCES: u32 = u32::MAX;
 const _: () = assert!(size_of::<Group>() == 16);
 const _: () = assert!(size_of::<BufferRecord>() == 40);
+const _: () = assert!(size_of::<BufferRecord>() == size_of::<windows::Win32::Graphics::Direct3D12::D3D12_BUFFER_BARRIER>());
 const _: () = assert!(size_of::<TextureRecord>() == 64);
 const _: () = assert!(size_of::<Global>() == size_of::<D3D12_GLOBAL_BARRIER>());
 const _: () = assert!(size_of::<Texture>() == size_of::<D3D12_TEXTURE_BARRIER>());
@@ -246,6 +247,33 @@ pub(crate) const WHOLE: [u32; 6] = [ALL_SUBRESOURCES, 0, 0, 0, 0, 0];
 /// (`crate::host::HostList::stated`).
 fn written_layout(layout: u32) -> bool {
     matches!(layout, 2 | 3 | 4 | 8 | 10 | 20 | 23)
+}
+
+#[cfg(test)]
+#[test]
+fn nothing_writes_a_texture_in_a_read_only_layout() {
+    // (18, 24, 29: the queues' common layouts and the compute queue's copy destination.)
+    for layout in (0..40).filter(|&l| read_only_layout(l)) {
+        assert!(!written_layout(layout) && ![LAYOUT_COMMON, 18, 24, 26, 29].contains(&layout), "{layout}");
+    }
+}
+
+/// The title layouts in which nothing writes a texture. Not the common one: copies write there.
+fn read_only_layout(layout: u32) -> bool {
+    matches!(
+        layout,
+        LAYOUT_GENERIC_READ
+            | LAYOUT_DEPTH_STENCIL_READ
+            | LAYOUT_SHADER_RESOURCE
+            | LAYOUT_COPY_SOURCE
+            | LAYOUT_RESOLVE_SOURCE
+            | LAYOUT_DIRECT_GENERIC_READ
+            | 21
+            | 22
+            | 25
+            | 27
+            | 28
+    )
 }
 
 /// Measuring (`VICTYX_BARRIER_CENSUS=1`): texture barriers whose after side
@@ -821,7 +849,8 @@ pub(crate) struct Read {
     /// given what the depth texture holds behind the first kind, the depth
     /// texture what the twin holds ahead of the second (not where the
     /// other layout is UNDEFINED: nothing is held).
-    twins: Vec<(bool, usize, std::sync::Arc<crate::resource::Twin>, [u32; 6])>,
+    /// Last, whether the entry leaves the texture where nothing writes it.
+    twins: Vec<(bool, usize, std::sync::Arc<crate::resource::Twin>, [u32; 6], bool)>,
     /// Texture entries whose texture has no host texture (the host refused
     /// it): not passed.
     refused: u32,
@@ -955,6 +984,26 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     }
 }
 
+/// What a title barrier on a depth texture with a twin asks of the twin, by its layouts and
+/// `flags`: whether it must order the twin's accesses too (a side on which shaders may have
+/// the texture for unordered access, which is the twin's), and the copy that goes with it:
+/// `Some(true)` into the twin, `Some(false)` out of it. A barrier that discards what the
+/// texture holds copies nothing.
+fn twin_work([from, to]: [u32; 2], flags: u32) -> (bool, Option<bool>) {
+    /// The common and unordered access layouts of the direct queue, then of compute queues.
+    const QUEUES: [u32; 4] = [18, 20, 24, 26];
+    let unordered = |layout| matches!(layout, LAYOUT_COMMON | LAYOUT_UNORDERED_ACCESS) || QUEUES.contains(&layout);
+    let holds = |layout| !matches!(layout, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED);
+    // D3D12_TEXTURE_BARRIER_FLAG_DISCARD (d3d12.h).
+    let kept = flags & 1 == 0;
+    let copy = match (from, to) {
+        (from, LAYOUT_UNORDERED_ACCESS) if kept && holds(from) => Some(true),
+        (LAYOUT_UNORDERED_ACCESS, to) if kept && holds(to) => Some(false),
+        _ => None,
+    };
+    (unordered(from) || unordered(to), copy)
+}
+
 impl Read {
     /// The kept entries that order execute-indirect after them also order
     /// the clamp's read of the record, a compute shader's (`crate::indirect`)
@@ -1062,14 +1111,15 @@ impl Read {
             }
         };
         if let Some(twin) = twin {
-            // The twin has its own transitions around the generated copy. A
-            // global barrier cannot express a depth-to-colour layout change.
-            self.take(Global { sync: r.sync, access: r.access });
-            let [from, to] = r.layout;
-            if to == LAYOUT_UNORDERED_ACCESS && !matches!(from, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
-                self.twins.push((true, at, twin, r.sub));
-            } else if from == LAYOUT_UNORDERED_ACCESS && !matches!(to, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED) {
-                self.twins.push((false, at, twin, r.sub));
+            let (orders, copy) = twin_work(r.layout, r.flags);
+            if orders {
+                // The shaders' unordered access is the twin's, a texture the
+                // entry does not name: its sync and access also as a global
+                // barrier. (The twin has its own transitions around the copy.)
+                self.take(Global { sync: r.sync, access: r.access });
+            }
+            if let Some(into) = copy {
+                self.twins.push((into, at, twin, r.sub, read_only_layout(r.layout[1])));
             }
         }
         let mut zeros = false;
@@ -1389,6 +1439,158 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
     record(&list.list7, &[wait.global()], &[]);
 }
 
+/// [`wait`] for the bytes of `buffers` alone: what else the card has in flight goes on. For a copy
+/// whose sides are all named here. More than four buffers take the global barrier.
+pub(crate) fn wait_buffers(list: &HostList, wait: Wait, buffers: &[&windows::Win32::Graphics::Direct3D12::ID3D12Resource]) {
+    use windows::core::Interface as _;
+    let Some((mut records, count)) = buffer_records(wait.global(), buffers.iter().map(|b| b.as_raw() as usize)) else {
+        return self::wait(list, wait);
+    };
+    list.noted_barrier();
+    #[cfg(feature = "diagnostics")]
+    {
+        list.note_op(|| format!("wait (ours, {}): {count} buffers {}", wait.name(), wait.global().text()));
+        recorded(list, wait.site());
+        crate::passes::by(wait.site());
+    }
+    if crate::queues::hw_compute()
+        // SAFETY: a plain query of a live list.
+        && unsafe { list.list7.GetType() } == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE
+    {
+        for record in &mut records[..count] {
+            let narrowed = for_compute::global(Global { sync: record.sync, access: record.access });
+            (record.sync, record.access) = (narrowed.sync, narrowed.access);
+        }
+    }
+    let group = D3D12_BARRIER_GROUP {
+        Type: windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: count as u32,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pBufferBarriers: records.as_ptr().cast() },
+    };
+    // SAFETY: an open list; `BufferRecord` has `D3D12_BUFFER_BARRIER`'s layout, and the records and
+    // the buffers they name (borrowed by the caller) outlive the call.
+    unsafe { list.list7.Barrier(&[group]) };
+}
+
+/// The records of `barrier` for the whole of each of `buffers`, each buffer once, and how many.
+/// `None`: none, or more than there is room for.
+fn buffer_records(barrier: Global, buffers: impl Iterator<Item = usize>) -> Option<([BufferRecord; 4], usize)> {
+    let mut records = [const { BufferRecord { sync: [0; 2], access: [0; 2], resource: 0, offset: 0, size: u64::MAX } }; 4];
+    let mut count = 0;
+    for resource in buffers {
+        if records[..count].iter().any(|r| r.resource == resource) {
+            continue;
+        }
+        let record = records.get_mut(count)?;
+        (record.sync, record.access, record.resource) = (barrier.sync, barrier.access, resource);
+        count += 1;
+    }
+    (count > 0).then_some((records, count))
+}
+
+/// The title's compute program that sums the auto-exposure histograms: 15 groups adding
+/// with atomics into two 1024-byte buffers (256 bins each).
+pub(crate) const EXPOSURE_SUMS: &str = "214cae4f6e1ef745";
+
+/// The program dispatched right before [`EXPOSURE_SUMS`] (one group), which writes the same
+/// two buffers: by its size and views, the one that clears the bins the other adds into.
+/// Named for the record; the wait is by [`EXPOSURE_SUMS`] alone, so it also holds where the
+/// two are recorded into different lists.
+#[allow(dead_code)]
+pub(crate) const EXPOSURE_CLEARS: &str = "d511f57ab09c0a90";
+
+/// The wait ahead of a dispatch of [`EXPOSURE_SUMS`]: compute work that stores through
+/// unordered access is done before compute work that reads or stores through it starts.
+/// What a UAV barrier of no one resource says, for the compute stage only: nothing of
+/// draws, copies or indirect arguments waits (the title's barriers order those), and no
+/// texture's layout is named.
+pub(crate) const EXPOSURE_WAIT: Global = Global {
+    sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+    access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+};
+
+/// `VICTYX_EXPOSURE_WAIT` as asked: `1` on, `0` off, unset by the host ([`exposure_waits`]).
+fn exposure_wait_asked() -> Option<bool> {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| victyx_core::switch::word("VICTYX_EXPOSURE_WAIT", &["0", "1"]).map(|w| w == "1"))
+}
+
+/// Whether a dispatch of the compute program `hash` gets [`EXPOSURE_WAIT`] ahead of it:
+/// [`EXPOSURE_SUMS`] only, on an Intel adapter (`intel`: `crate::host::is_intel_vendor`,
+/// under Windows and under Wine alike) unless `VICTYX_EXPOSURE_WAIT` (`asked`) says
+/// otherwise. On any other host with the variable unset: never.
+fn exposure_waits(asked: Option<bool>, intel: bool, hash: &str) -> bool {
+    asked.unwrap_or(intel) && hash.eq_ignore_ascii_case(EXPOSURE_SUMS)
+}
+
+/// The title's compute program that meters the exposure from the histograms' sums.
+pub(crate) const EXPOSURE_METERS: &str = "e622b718b6d9b057";
+
+/// The wait ahead of a dispatch of [`EXPOSURE_SUMS`] or [`EXPOSURE_METERS`] on an Intel card
+/// under Windows: everything recorded before is done, and what it stored is seen, before
+/// compute work starts. The title's own barrier there names shader-resource access before
+/// it, which does not wait for the stores through unordered access just made. From
+/// MaxiMaster3557's cnf-victyx-arc-b580 (`0b2cc70e`), which records it on every host.
+pub(crate) const EXPOSURE_FLUSH: Global =
+    Global { sync: [SYNC_ALL, SYNC_COMPUTE_SHADING], access: [ACCESS_COMMON, ACCESS_COMMON] };
+
+/// Whether a dispatch of the compute program `hash` gets [`EXPOSURE_FLUSH`] ahead of it:
+/// the two exposure programs, on an Intel card under Windows (`intel_windows`:
+/// `crate::host::is_intel`) unless `VICTYX_EXPOSURE_WAIT` (`asked`) says otherwise. The B580
+/// that ran over 40 minutes without losing its device (#2246) had this wait and
+/// [`EXPOSURE_WAIT`] both; under Wine (ANV) [`EXPOSURE_WAIT`] alone is what was measured.
+fn exposure_flushes(asked: Option<bool>, intel_windows: bool, hash: &str) -> bool {
+    asked.unwrap_or(intel_windows)
+        && (hash.eq_ignore_ascii_case(EXPOSURE_SUMS) || hash.eq_ignore_ascii_case(EXPOSURE_METERS))
+}
+
+/// Ahead of a dispatch of the compute program `hash` on `list`: [`EXPOSURE_FLUSH`] where
+/// [`exposure_flushes`] says so, nothing otherwise.
+fn exposure_flush(list: &HostList, hash: &str) {
+    // Not on Alchemist: two full drains a frame there for a B580 workaround (Arc VI `0801749`).
+    if !exposure_flushes(exposure_wait_asked(), crate::host::is_intel() && !crate::host::is_intel_xe_hpg(), hash) {
+        return;
+    }
+    list.noted_barrier();
+    #[cfg(feature = "diagnostics")]
+    {
+        list.note_op(|| format!("wait (ours, before an exposure dispatch): global {}", EXPOSURE_FLUSH.text()));
+        other_barrier(list);
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    list.note_program(|| "layer: wait before an exposure dispatch (VICTYX_EXPOSURE_WAIT)".to_owned());
+    record(&list.list7, &[EXPOSURE_FLUSH], &[]);
+}
+
+/// Ahead of a dispatch of the compute program `hash` on `list`: [`EXPOSURE_FLUSH`] where
+/// [`exposure_flushes`] says so, then [`EXPOSURE_WAIT`] where [`exposure_waits`] says so,
+/// nothing otherwise.
+///
+/// The title dispatches [`EXPOSURE_CLEARS`] and then [`EXPOSURE_SUMS`] on the same two
+/// histogram buffers with no barrier and no pipeline sync between them, so the layer
+/// records none either, and on an Intel Arc card the two can run side by side: the
+/// exposure runs away and everything but the HUD turns white, usually from a scene cut on
+/// (#1156; B580 on ANV under vkd3d-proton, and reported alike under Windows). emil-011
+/// found the pair by bisecting a barrier over 781 compute programs in a replayed capture:
+/// a barrier ahead of this one program (313 dispatches) gave the pictures a barrier ahead
+/// of every dispatch gave, and an execution-only one was enough; in play, 429 of 969
+/// sampled frames were white before and 0 of 768 after. That patch recorded a barrier of
+/// everything ([`FULL`]); this one names the compute stage and unordered access only.
+/// About one barrier a frame. Why the console needs none there is not known.
+pub(crate) fn exposure_wait(list: &HostList, hash: &str) {
+    exposure_flush(list, hash);
+    if !exposure_waits(exposure_wait_asked(), crate::host::is_intel_vendor(), hash) {
+        return;
+    }
+    list.noted_barrier();
+    #[cfg(feature = "diagnostics")]
+    {
+        list.note_op(|| format!("wait (ours, before the exposure histograms' sums): global {}", EXPOSURE_WAIT.text()));
+        other_barrier(list);
+    }
+    record(&list.list7, &[EXPOSURE_WAIT], &[]);
+}
+
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
 /// VIctyx: records barriers held aside (`crate::quiet::Held::Groups`) as the title's call
@@ -1621,13 +1823,18 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         stated(list, read);
         for (texture, &(at, written, terminal)) in read.textures.iter().zip(&read.says) {
             list.stated(&read.copies[at], texture, written, terminal);
+            let into_twin = |t: &(bool, usize, _, [u32; 6], bool)| t.0 && t.1 == at && t.3 == texture.sub;
+            if !read.twins.iter().any(into_twin) {
+                list.twin_forget(&read.copies[at]);
+            }
         }
         // VIctyx: a twin's pass is work: what the list held aside goes first (`crate::quiet`).
         if !read.twins.is_empty() {
             list.quiet.end(&list.list, &list.list7);
         }
-        for (_, at, twin, sub) in read.twins.iter().filter(|t| !t.0) {
-            list.twin_out(&read.copies[*at], twin, *sub);
+        for (_, at, twin, sub, read_only) in read.twins.iter().filter(|t| !t.0) {
+            let alone = read.says.iter().filter(|s| s.0 == *at).count() == 1;
+            list.twin_out(&read.copies[*at], twin, *sub, *read_only && alone);
         }
         census(read);
         if !(read.kept.is_empty() && read.textures.is_empty()) {
@@ -1667,7 +1874,7 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
             #[cfg(feature = "diagnostics")]
             recorded(list, stats::SITE_TITLE);
         }
-        for (_, at, twin, sub) in read.twins.iter().filter(|t| t.0) {
+        for (_, at, twin, sub, _) in read.twins.iter().filter(|t| t.0) {
             list.twin_in(&read.copies[*at], twin, *sub);
         }
         // (The list holds the textures from here: `HostList::stated`.)
@@ -1814,6 +2021,61 @@ fn note_taken(taken: Taken) {
 /// cannot be made in.
 fn typeless(format: u32) -> bool {
     matches!(format, 1 | 5 | 9 | 15 | 19 | 23 | 27 | 33 | 39 | 44 | 48 | 53 | 60 | 70 | 73 | 76 | 79 | 82 | 90 | 92 | 94 | 97)
+}
+
+/// Whether a pooled texture of host resource `flags` (the title's `0x1`
+/// render target, `0x2` depth, `0x4` unordered access), host `format` and
+/// `samples` is made with the render target flag added, so that
+/// [`taken`] gives it zeros by a clear ([`Taken::Cleared`]) and not by a copy
+/// of zeros ([`Taken::Copied`]): it has unordered access and no render
+/// target or depth flag, one sample, a format that is not typeless (a view
+/// of it as a render target needs its own format), and `renders` says the
+/// host can render to the format.
+///
+/// A 3D texture qualifies: [`clear_range`] clears it through a view of all
+/// its depth slices, one mip at a time.
+fn clearable_with(flags: u32, format: u32, samples: u32, renders: impl Fn(u32) -> bool) -> bool {
+    const TARGET: u32 = 1;
+    const DEPTH: u32 = 2;
+    const UNORDERED: u32 = 4;
+    flags & UNORDERED != 0 && flags & (TARGET | DEPTH) == 0 && samples == 1 && !typeless(format) && renders(format)
+}
+
+/// [`clearable_with`] for the host in use: false while there is none.
+pub(crate) fn clearable(flags: u32, format: u32, samples: u32) -> bool {
+    clearable_with(flags, format, samples, renders_to)
+}
+
+/// Whether the host can render to `format` (`D3D12_FORMAT_SUPPORT1_RENDER_TARGET`),
+/// asked once a format. False while there is no host device, and for a
+/// format number the table does not hold.
+fn renders_to(format: u32) -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT, D3D12_FEATURE_FORMAT_SUPPORT, D3D12_FORMAT_SUPPORT1_RENDER_TARGET,
+    };
+    const YES: u8 = 1;
+    const NO: u8 = 2;
+    // Indexed by format number (DXGI's are all under 256); 0: not asked yet.
+    static ANSWERS: [AtomicU8; 256] = [const { AtomicU8::new(0) }; 256];
+    let Some(answer) = ANSWERS.get(format as usize) else { return false };
+    match answer.load(Relaxed) {
+        YES => return true,
+        NO => return false,
+        _ => {}
+    }
+    let Some(host) = crate::host::host() else { return false };
+    let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+        Format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(format as i32),
+        ..Default::default()
+    };
+    // SAFETY: a plain query into our own structure.
+    let asked = unsafe {
+        host.device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, (&raw mut support).cast(), size_of_val(&support) as u32)
+    };
+    let renders = asked.is_ok() && support.Support1.0 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET.0 != 0;
+    answer.store(if renders { YES } else { NO }, Relaxed);
+    renders
 }
 
 /// The batches [`zero_textures`] records: the call's entries with each
@@ -2991,6 +3253,27 @@ mod scope_hardware_test;
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_depth_texture_orders_its_twin_only_where_shaders_may_write_it() {
+        use super::twin_work;
+        const DISCARD: u32 = 1;
+        // Depth to a read and back: nothing of the twin's.
+        assert_eq!(twin_work([LAYOUT_DEPTH_STENCIL_WRITE, LAYOUT_SHADER_RESOURCE], 0), (false, None));
+        assert_eq!(twin_work([LAYOUT_DEPTH_STENCIL_READ, LAYOUT_DEPTH_STENCIL_WRITE], 0), (false, None));
+        // Into unordered access and out of it: ordered, and what is held is copied.
+        assert_eq!(twin_work([LAYOUT_DEPTH_STENCIL_WRITE, LAYOUT_UNORDERED_ACCESS], 0), (true, Some(true)));
+        assert_eq!(twin_work([LAYOUT_UNORDERED_ACCESS, LAYOUT_DEPTH_STENCIL_WRITE], 0), (true, Some(false)));
+        // Nothing held, or discarded: no copy.
+        assert_eq!(twin_work([LAYOUT_UNDEFINED, LAYOUT_UNORDERED_ACCESS], 0), (true, None));
+        assert_eq!(twin_work([LAYOUT_DEPTH_STENCIL_WRITE, LAYOUT_UNORDERED_ACCESS], DISCARD), (true, None));
+        assert_eq!(twin_work([LAYOUT_UNORDERED_ACCESS, LAYOUT_DEPTH_STENCIL_WRITE], DISCARD), (true, None));
+        // It stays in unordered access, or a queue's own layouts allow it: ordered.
+        assert_eq!(twin_work([LAYOUT_UNORDERED_ACCESS; 2], 0), (true, None));
+        for queue in [LAYOUT_COMMON, 18, 20, 24, 26] {
+            assert_eq!(twin_work([queue, LAYOUT_SHADER_RESOURCE], 0), (true, None), "{queue}");
+        }
+    }
+
     /// The clears of a barrier's range: each named subresource once (each
     /// takes its own view slot in [`clear_range`], in this order), for all, one
     /// by index, and a range of mips and slices of an array.
@@ -3017,6 +3300,16 @@ mod tests {
     #[test]
     fn a_range_of_all_that_remains_is_cut_to_the_texture() {
         assert_eq!(clear_ranges(4, 3, [1, u32::MAX, 2, u32::MAX, 0, 1]), (1..4, 2..3));
+    }
+
+    #[test]
+    fn a_three_dimensional_clear_visits_each_mip_once() {
+        // A 3D resource has one array slice; clear_range uses WSize=u32::MAX
+        // for its Texture3D view so that each mip clears the full volume.
+        assert_eq!(
+            clear_ranges(4, 1, [ALL_SUBRESOURCES, 0, 0, 0, 0, 0]),
+            (0..4, 0..1)
+        );
     }
 
     /// Which entries give a pooled texture zeros, and how: those that
@@ -3058,6 +3351,52 @@ mod tests {
         assert_eq!((SYNC_RENDER_TARGET, ACCESS_RENDER_TARGET), (0x40, 0x8));
     }
 
+    /// Which pooled textures are made with the render target flag added:
+    /// those with unordered access and nothing else the flag would change
+    /// the clear route for ([`clearable_with`]).
+    #[test]
+    fn a_pooled_texture_with_unordered_access_alone_is_made_clearable() {
+        const TARGET: u32 = 1;
+        const DEPTH: u32 = 2;
+        const UNORDERED: u32 = 4;
+        const DENY_SHADER_RESOURCE: u32 = 8;
+        const R11G11B10: u32 = 26;
+        const RGBA8_TYPELESS: u32 = 27;
+        let any = |_: u32| true;
+        assert!(clearable_with(UNORDERED, R11G11B10, 1, any));
+        assert!(clearable_with(UNORDERED | DENY_SHADER_RESOURCE, R11G11B10, 1, any));
+        // Already a target, or a depth texture: nothing to add.
+        assert!(!clearable_with(TARGET | UNORDERED, R11G11B10, 1, any));
+        assert!(!clearable_with(DEPTH | UNORDERED, 40, 1, any));
+        // No unordered access: it is not copied into either.
+        assert!(!clearable_with(0, R11G11B10, 1, any));
+        assert!(!clearable_with(TARGET, R11G11B10, 1, any));
+        // Several samples, a typeless format, and a format the host does not render to.
+        assert!(!clearable_with(UNORDERED, R11G11B10, 4, any));
+        assert!(!clearable_with(UNORDERED, RGBA8_TYPELESS, 1, any));
+        assert!(!clearable_with(UNORDERED, R11G11B10, 1, |_| false));
+        // The host is asked about the texture's own format.
+        assert!(clearable_with(UNORDERED, R11G11B10, 1, |format| format == R11G11B10));
+        assert!(!clearable_with(UNORDERED, 28, 1, |format| format == R11G11B10));
+    }
+
+    /// With the flag a texture the rule takes is given zeros by a clear; a
+    /// texture the rule leaves stays on the route it had.
+    #[test]
+    fn the_flag_the_rule_adds_moves_a_texture_from_the_copy_to_the_clear() {
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET as TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS as UNORDERED,
+        };
+        const R11G11B10: u32 = 26;
+        const RGBA8_TYPELESS: u32 = 27;
+        let layout = [LAYOUT_UNDEFINED, LAYOUT_UNORDERED_ACCESS];
+        assert!(clearable_with(4, R11G11B10, 1, |_| true));
+        assert_eq!(taken(layout, 1, UNORDERED, R11G11B10, 1), Some(Taken::Copied));
+        assert_eq!(taken(layout, 1, TARGET | UNORDERED, R11G11B10, 1), Some(Taken::Cleared));
+        assert!(!clearable_with(4, RGBA8_TYPELESS, 1, |_| true));
+        assert_eq!(taken(layout, 1, UNORDERED, RGBA8_TYPELESS, 1), Some(Taken::Copied));
+    }
+
     #[test]
     fn structure_copy_waits_name_the_copy_stage() {
         use windows::Win32::Graphics::Direct3D12::{
@@ -3082,6 +3421,38 @@ mod tests {
         assert_eq!(after.sync[0] & SYNC_COPY_RTAS, SYNC_COPY_RTAS);
         assert_eq!(after.sync[1], SYNC_ALL);
         assert_eq!(after.access, [ACCESS_RTAS_WRITE, ACCESS_COMMON]);
+    }
+
+    /// The wait is ahead of the one program, on an Intel adapter, unless asked otherwise.
+    #[test]
+    fn exposure_wait_is_for_one_program_on_intel_adapters() {
+        // Unset: by the adapter's vendor.
+        assert!(exposure_waits(None, true, EXPOSURE_SUMS));
+        assert!(exposure_waits(None, true, "214CAE4F6E1EF745"));
+        assert!(!exposure_waits(None, false, EXPOSURE_SUMS));
+        // Asked: whatever the adapter.
+        assert!(exposure_waits(Some(true), false, EXPOSURE_SUMS));
+        assert!(!exposure_waits(Some(false), true, EXPOSURE_SUMS));
+        // No other program, however asked: the one before it, the tonemap, none.
+        for hash in [EXPOSURE_CLEARS, "6318f669e4f17d65", "", "214cae4f6e1ef74", "214cae4f6e1ef7450"] {
+            for asked in [None, Some(true), Some(false)] {
+                for intel in [false, true] {
+                    assert!(!exposure_waits(asked, intel, hash), "{hash:?} {asked:?} intel={intel}");
+                }
+            }
+        }
+    }
+
+    /// The wait is one D3D12 takes as a global barrier, names the compute stage and
+    /// unordered access alone, and orders no indirect arguments (it widens nothing).
+    #[test]
+    fn exposure_wait_is_a_compute_unordered_access_barrier() {
+        assert_eq!(EXPOSURE_WAIT.sync, [SYNC_COMPUTE_SHADING; 2]);
+        assert_eq!(EXPOSURE_WAIT.access, [ACCESS_UNORDERED_ACCESS; 2]);
+        assert!(EXPOSURE_WAIT.global_takes());
+        assert!(EXPOSURE_WAIT.known());
+        assert!(!EXPOSURE_WAIT.orders_indirect());
+        assert_ne!(EXPOSURE_WAIT, FULL);
     }
 
     #[test]
@@ -3116,6 +3487,21 @@ mod tests {
         }
         // A stencil plane a depth view holds stays where it is.
         assert_eq!(read_layout(Some(LAYOUT_DEPTH_STENCIL_READ), true), LAYOUT_DEPTH_STENCIL_READ);
+    }
+
+    /// Each side of a copy is named once, over all its bytes, with the wait's own stages; what
+    /// does not fit is left to the global barrier.
+    #[test]
+    fn a_copys_wait_names_each_of_its_buffers_once() {
+        let wait = Wait::CopyAfter.global();
+        let (records, count) = buffer_records(wait, [8, 16, 8].into_iter()).expect("two buffers fit");
+        assert_eq!(records[..count].iter().map(|r| r.resource).collect::<Vec<_>>(), [8, 16]);
+        for r in &records[..count] {
+            assert_eq!((r.sync, r.access, r.offset, r.size), (wait.sync, wait.access, 0, u64::MAX));
+        }
+        assert!(buffer_records(wait, 1..=4).is_some());
+        assert!(buffer_records(wait, 1..=5).is_none());
+        assert!(buffer_records(wait, std::iter::empty()).is_none());
     }
 
     #[test]
@@ -3183,6 +3569,24 @@ mod tests {
             side(LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE, false),
             (LAYOUT_UNDEFINED, ACCESS_NO_ACCESS, SYNC_NONE),
         );
+    }
+
+    #[test]
+    fn the_exposure_flush_is_for_the_two_programs_on_intel_under_windows() {
+        assert_eq!(EXPOSURE_FLUSH.sync, [SYNC_ALL, SYNC_COMPUTE_SHADING]);
+        assert_eq!(EXPOSURE_FLUSH.access, [ACCESS_COMMON, ACCESS_COMMON]);
+        assert!(EXPOSURE_FLUSH.global_takes());
+        assert!(EXPOSURE_FLUSH.known());
+        for hash in [EXPOSURE_SUMS, EXPOSURE_METERS, "E622B718B6D9B057"] {
+            assert!(exposure_flushes(None, true, hash), "{hash}");
+            assert!(!exposure_flushes(None, false, hash), "{hash}: no other host");
+            assert!(exposure_flushes(Some(true), false, hash), "{hash}: asked for");
+            assert!(!exposure_flushes(Some(false), true, hash), "{hash}: asked off");
+        }
+        for asked in [None, Some(true)] {
+            assert!(!exposure_flushes(asked, true, EXPOSURE_CLEARS));
+            assert!(!exposure_flushes(asked, true, "0000000000000000"));
+        }
     }
 
     #[test]

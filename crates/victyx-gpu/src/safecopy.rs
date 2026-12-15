@@ -38,7 +38,8 @@
 //! error at the routine's one copy instruction sends the thread to the
 //! failure return, and the kernel then reads the range. The reads above
 //! expect none; one reader relies on it ([`copy_known`] of memory that
-//! may be gone). Guard pages and stack overflows are not taken.
+//! may be gone). A guard page the copy touches goes the same way, with its
+//! guard put back before the thread moves on; stack overflows are not taken.
 
 // Two copy routines, each with one stretch of instructions that may fault reading the
 // source (from `_from` to `_to`) and a failure return (`_fault`). VIctyx's own: the base's
@@ -218,9 +219,13 @@ fn fault_return(rip: usize) -> Option<usize> {
     }
 }
 
+/// Installs the vectored handler, once; whether it is there. Without it a fault in a copy would
+/// end the process, so nothing is copied in place then.
 #[cfg(target_arch = "x86_64")]
-fn install() {
-    use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, EXCEPTION_IN_PAGE_ERROR, NTSTATUS};
+fn install() -> bool {
+    use windows_sys::Win32::Foundation::{
+        EXCEPTION_ACCESS_VIOLATION, EXCEPTION_IN_PAGE_ERROR, NTSTATUS, STATUS_GUARD_PAGE_VIOLATION,
+    };
     use windows_sys::Win32::System::Diagnostics::Debug::{
         AddVectoredExceptionHandler, EXCEPTION_CONTINUE_EXECUTION, EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
     };
@@ -230,25 +235,70 @@ fn install() {
         unsafe {
             let r = &*(*info).ExceptionRecord;
             let code = r.ExceptionCode;
-            if code != EXCEPTION_ACCESS_VIOLATION as NTSTATUS && code != EXCEPTION_IN_PAGE_ERROR as NTSTATUS {
+            let guard = code == STATUS_GUARD_PAGE_VIOLATION;
+            if !guard && code != EXCEPTION_ACCESS_VIOLATION as NTSTATUS && code != EXCEPTION_IN_PAGE_ERROR as NTSTATUS {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             let context = &mut *(*info).ContextRecord;
             let Some(fault) = fault_return(context.Rip as usize) else {
                 return EXCEPTION_CONTINUE_SEARCH;
             };
+            // The system took the guard off the page as it raised this. Whatever the guard is for
+            // (another thread's stack growing) still has to see its next touch.
+            if guard && r.NumberParameters >= 2 {
+                guard_again(r.ExceptionInformation[1]);
+            }
             // Not expected (the source is known readable, the destination
             // is ours): the kernel reads the range, as it would have.
             context.Rip = fault as u64;
             EXCEPTION_CONTINUE_EXECUTION
         }
     }
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    // SAFETY: the handler reads the exception and moves only a thread that
-    // faulted on our copy instruction to that routine's failure return.
-    ONCE.call_once(|| unsafe {
-        AddVectoredExceptionHandler(1, Some(on_fault));
-    });
+    static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *INSTALLED.get_or_init(|| {
+        // SAFETY: the handler reads the exception and moves only a thread that
+        // faulted on our copy instruction to that routine's failure return.
+        let installed = !unsafe { AddVectoredExceptionHandler(1, Some(on_fault)) }.is_null();
+        if !installed {
+            tracing::warn!("title memory: the fault handler could not be installed; every read goes through the kernel");
+        }
+        installed
+    })
+}
+
+/// Puts the guard back on the page holding `at`, whose guard our copy has just set off.
+#[cfg(target_arch = "x86_64")]
+fn guard_again(at: usize) {
+    use windows_sys::Win32::System::Memory::{MEMORY_BASIC_INFORMATION, PAGE_GUARD, VirtualProtect, VirtualQuery};
+    let page = at & !0xfff;
+    // SAFETY: a query and a protection change of one page, which is there: the system has just
+    // raised a guard-page violation for it.
+    unsafe {
+        let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+        if VirtualQuery(page as *const _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) != 0 {
+            let mut was = 0;
+            VirtualProtect(page as *const _, 0x1000, info.Protect | PAGE_GUARD, &mut was);
+        }
+    }
+}
+
+/// Whether `[at, at + len)` reaches below what this thread's stack has committed: its guard page
+/// and the reserve under it. The stack grows by touching that guard, so a copy must not.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn below_own_stack(at: usize, len: usize) -> bool {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits;
+    let (mut low, mut high) = (0usize, 0usize);
+    // SAFETY: a plain query of this thread's stack reservation.
+    unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+    let committed: usize;
+    // SAFETY: reads `NT_TIB.StackLimit`, the lowest committed address, from this thread's own TEB.
+    unsafe { std::arch::asm!("mov {}, gs:[0x10]", out(reg) committed, options(nostack, readonly, preserves_flags)) };
+    at < committed && at.saturating_add(len.max(1)) > low
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub(crate) fn below_own_stack(_at: usize, _len: usize) -> bool {
+    false
 }
 
 /// Since the last frame-rate line, reads of title memory that went through
@@ -291,14 +341,17 @@ pub(crate) mod how {
     pub(crate) const HEAPS: u8 = 7;
     /// No read of title memory (nothing to copy, or a diagnostics copy
     /// mode).
+    #[cfg(feature = "diagnostics")]
     pub(crate) const NONE: u8 = 8;
     #[cfg(feature = "diagnostics")]
     pub(crate) const N: usize = 9;
 }
 
 /// Outside a step.
+#[cfg(feature = "diagnostics")]
 const NOT_STEP: u8 = u8::MAX;
 
+#[cfg(feature = "diagnostics")]
 thread_local! {
     /// In a copy or fill step: [`how::NONE`] until its first read says how
     /// it went; [`NOT_STEP`] outside one.
@@ -318,25 +371,33 @@ impl Step {
 }
 
 impl Drop for Step {
+    #[inline]
     fn drop(&mut self) {
+        #[cfg(feature = "diagnostics")]
         STEP.with(|s| s.set(NOT_STEP));
     }
 }
 
 /// Reads of title memory on this thread are a copy or fill step's until
 /// what it returns is dropped.
+#[inline]
 pub(crate) fn step() -> Step {
+    #[cfg(feature = "diagnostics")]
     STEP.with(|s| s.set(how::NONE));
     Step(())
 }
 
 /// Notes how a read went, if it is a step's first.
+#[inline]
 pub(crate) fn step_read(how: u8) {
+    #[cfg(feature = "diagnostics")]
     STEP.with(|s| {
         if s.get() == how::NONE {
             s.set(how);
         }
     });
+    #[cfg(not(feature = "diagnostics"))]
+    let _ = how;
 }
 
 /// Diagnostics: copy and fill steps since the last line, by producer
@@ -409,10 +470,9 @@ pub(crate) fn steps_line(frames: f64) {
 pub(crate) fn copy_known(src: *const u8, dst: *mut u8, len: usize) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        install();
         // SAFETY: `dst` is the caller's mapped writable memory of `len`
         // bytes; a fault reading the source goes to the failure return.
-        unsafe { victyx_read_in_place(dst, src, len) == 0 }
+        install() && unsafe { victyx_read_in_place(dst, src, len) == 0 }
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
@@ -448,7 +508,9 @@ pub(crate) fn copy_known(src: *const u8, dst: *mut u8, len: usize) -> bool {
 pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        install();
+        if !install() {
+            return false;
+        }
         // A heap the title committed at its reservation: no view of the
         // runtime's, so nothing there is remapped or guarded and neither is
         // asked.
@@ -506,6 +568,37 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guard_page_fails_the_copy_and_keeps_its_guard() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_READWRITE, VirtualAlloc,
+            VirtualFree, VirtualQuery,
+        };
+        // SAFETY: one page of our own, read only through the copy and freed at the end.
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null(), 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD);
+            assert!(!page.is_null());
+            let mut dst = [0u8; 16];
+            assert!(!copy_known(page.cast(), dst.as_mut_ptr(), dst.len()));
+            let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+            assert_ne!(VirtualQuery(page, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()), 0);
+            assert_eq!(info.Protect & PAGE_GUARD, PAGE_GUARD);
+            VirtualFree(page, 0, MEM_RELEASE);
+        }
+    }
+
+    #[test]
+    fn only_the_uncommitted_part_of_this_threads_stack_is_below_it() {
+        let local = 0u64;
+        assert!(!below_own_stack(std::ptr::addr_of!(local) as usize, 8));
+        let heap = vec![0u8; 64];
+        assert!(!below_own_stack(heap.as_ptr() as usize, heap.len()));
+        let (mut low, mut high) = (0usize, 0usize);
+        // SAFETY: a plain query of this thread's stack reservation.
+        unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits(&mut low, &mut high) };
+        assert!(below_own_stack(low, 16));
+    }
 
     fn each_routine() -> Vec<(&'static str, unsafe extern "C" fn(*mut u8, *const u8, usize) -> u32)> {
         let mut r: Vec<(&'static str, unsafe extern "C" fn(*mut u8, *const u8, usize) -> u32)> = vec![("movsb", vx_copy_movsb)];

@@ -37,6 +37,7 @@ pub enum Line {
 #[derive(Clone, Debug)]
 pub struct View {
     pub chinese: bool,
+    pub russian: bool,
     pub title: String,
     pub tabs: Vec<String>,
     pub tab: usize,

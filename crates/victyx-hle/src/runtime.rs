@@ -254,10 +254,10 @@ pub fn use_console_timers() {
         PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
         ProcessPowerThrottling, SetProcessInformation,
     };
-    // VIctyx (`VICTYX_QOS=high`, off by default; the fork bandaid's idea): the process also opts out of the
-    // system's throttling of its execution speed, so Windows counts it as High quality of service whatever
-    // its window's state and does not park its threads on the slow cores.
-    let high = std::env::var("VICTYX_QOS").is_ok_and(|v| v.trim() == "high");
+    // VIctyx (unless `VICTYX_QOS=default`; the forks bandaid and larp-more-better): the process also opts
+    // out of the system's throttling of its execution speed, so Windows counts it as High quality of service
+    // whatever its window's state. Throttled behind another window, the sound threads may run out of time.
+    let high = std::env::var("VICTYX_QOS").as_deref().map(str::trim) != Ok("default");
     let keep = PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
         ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
@@ -274,8 +274,9 @@ pub fn use_console_timers() {
         );
         timeBeginPeriod(1);
     }
+    crate::awake::start();
     if high {
-        tracing::info!("process: execution-speed throttling opted out of (VICTYX_QOS=high)");
+        tracing::info!("process: execution-speed throttling opted out of (VICTYX_QOS)");
     }
     // VIctyx (`VICTYX_NO_BOOST=1`, off by default; the fork bandaid's idea): the system's lift of a thread it
     // has just woken is off for the process, so a woken worker does not take a core from a thread the frame

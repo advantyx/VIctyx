@@ -15,7 +15,7 @@
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 
 /// The switches that may change while the game runs, and what each one's `on` sets.
-pub const LIVE: [(&str, &str); 3] = [
+pub const LIVE: [(&str, &str); 4] = [
     // A large late submission is cut in two (host/sendprep.rs): decided per submission.
     ("VICTYX_SEND_SPLIT", "1"),
     // Small fed-heap writes gathered into spans (heapfeed.rs): what is gathered is sent
@@ -24,12 +24,16 @@ pub const LIVE: [(&str, &str); 3] = [
     // The fed heap's copies sent ahead of their submission every 256 announcements
     // (heapfeed.rs `early`): decided at each announcement.
     ("VICTYX_FEED_EARLY", "256"),
+    // Job workers woken for what is queued when the main thread starts to wait
+    // (victyx-hle's joinwake.rs): decided at each wait.
+    ("VICTYX_JOIN_WAKE", "1"),
 ];
 
 /// [`LIVE`]'s places, for the readers.
 pub const SEND_SPLIT: usize = 0;
 pub const HEAP_COALESCE: usize = 1;
 pub const FEED_EARLY: usize = 2;
+pub const JOIN_WAKE: usize = 3;
 
 /// The laps each switch takes: off, on, on, off.
 pub const LAPS_EACH: u32 = 4;

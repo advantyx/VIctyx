@@ -228,7 +228,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -433,6 +433,8 @@ struct Buffer {
 struct Memory {
     at: *mut u8,
     len: usize,
+    /// The whole block's bytes ([`Spares`]), `len` or more.
+    block_len: usize,
 }
 
 // SAFETY: plain heap memory, written by the storage workers through their
@@ -441,11 +443,62 @@ struct Memory {
 unsafe impl Send for Memory {}
 unsafe impl Sync for Memory {}
 
+/// Blocks of ended reads, kept for later ones by power-of-two size: taking one back neither zeroes
+/// nor faults in its pages, which for a level of megabytes is milliseconds of the streaming thread.
+struct Spares {
+    free: [Vec<Box<[u8]>>; Spares::CLASSES],
+    bytes: usize,
+}
+
+static SPARES: Mutex<Spares> = Mutex::new(Spares::new());
+
+impl Spares {
+    /// The least block is 4 KiB; a read past the largest, 64 MiB, has bytes of its own.
+    const LEAST: usize = 4 << 10;
+    const CLASSES: usize = 15;
+    /// What is kept at most.
+    const MOST: usize = 128 << 20;
+
+    const fn new() -> Spares {
+        Spares { free: [const { Vec::new() }; Spares::CLASSES], bytes: 0 }
+    }
+
+    /// The class of a block for `len` bytes and its size.
+    fn class(len: usize) -> Option<(usize, usize)> {
+        let size = len.checked_next_power_of_two()?.max(Spares::LEAST);
+        let class = (size / Spares::LEAST).trailing_zeros() as usize;
+        (class < Spares::CLASSES).then_some((class, size))
+    }
+
+    fn take(&mut self, class: usize) -> Option<Box<[u8]>> {
+        let block = self.free.get_mut(class)?.pop()?;
+        self.bytes -= block.len();
+        Some(block)
+    }
+
+    /// Keeps `block`, or gives it back where it is of no class or past what is kept.
+    fn keep(&mut self, block: Box<[u8]>) -> Option<Box<[u8]>> {
+        match Spares::class(block.len()) {
+            Some((class, size)) if size == block.len() && self.bytes + size <= Spares::MOST => {
+                self.bytes += size;
+                self.free[class].push(block);
+                None
+            }
+            _ => Some(block),
+        }
+    }
+}
+
 impl Memory {
-    /// `len` zeroed bytes.
-    fn zeroed(len: usize) -> Arc<Memory> {
-        let at = Box::into_raw(vec![0u8; len].into_boxed_slice()).cast::<u8>();
-        Arc::new(Memory { at, len })
+    /// `len` bytes for a read. They hold whatever an earlier read left: every byte a request names
+    /// is written as it runs, and a buffer is read only once each of its bytes has landed from a
+    /// request that did not fail ([`Memory::bytes`]).
+    fn for_read(len: usize) -> Arc<Memory> {
+        let class = Spares::class(len);
+        let spare = class.and_then(|(class, _)| SPARES.lock().unwrap_or_else(|e| e.into_inner()).take(class));
+        let block = spare.unwrap_or_else(|| vec![0u8; class.map_or(len, |(_, size)| size)].into_boxed_slice());
+        let block_len = block.len();
+        Arc::new(Memory { at: Box::into_raw(block).cast::<u8>(), len, block_len })
     }
 
     /// The bytes, to read.
@@ -454,15 +507,18 @@ impl Memory {
     /// Every byte has landed: no request writes them but one that brings
     /// bytes already landed again (said, [`OUTSIDE`]).
     unsafe fn bytes(&self) -> &[u8] {
-        // SAFETY: `zeroed`'s allocation, live while `self` is; the caller's.
+        // SAFETY: `for_read`'s allocation, of at least `len` bytes, live while `self` is; the caller's.
         unsafe { std::slice::from_raw_parts(self.at, self.len) }
     }
 }
 
 impl Drop for Memory {
     fn drop(&mut self) {
-        // SAFETY: the box `zeroed` made, freed only here.
-        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.at, self.len)) });
+        // SAFETY: the box `for_read` took apart, whole, put together only here.
+        let block = unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.at, self.block_len)) };
+        let refused = SPARES.lock().unwrap_or_else(|e| e.into_inner()).keep(block);
+        // (Freed, if not kept, with the lock given back.)
+        drop(refused);
     }
 }
 
@@ -508,6 +564,9 @@ struct Mips {
 static MIPS: Mutex<Option<Mips>> = Mutex::new(None);
 
 fn with_mips<R>(f: impl FnOnce(&mut Mips) -> R) -> R {
+    // Before the lock: the thread that makes textures ahead is started by
+    // the run's first call here, not under the locks at its first texture.
+    ahead_thread();
     let mut g = MIPS.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(Mips::default))
 }
@@ -536,7 +595,109 @@ unsafe impl Send for Op {}
 static OPS: Mutex<Vec<Op>> = Mutex::new(Vec::new());
 
 fn queue(ops: impl IntoIterator<Item = Op>) {
-    OPS.lock().unwrap_or_else(|e| e.into_inner()).extend(ops);
+    put(&mut OPS.lock().unwrap_or_else(|e| e.into_inner()), ops);
+}
+
+/// Puts `ops` on the queue `queued` (under its lock) and hands the
+/// textures they copy into or show to the thread that makes them ahead
+/// of the drain ([`ahead`]).
+fn put(queued: &mut Vec<Op>, ops: impl IntoIterator<Item = Op>) {
+    let from = queued.len();
+    queued.extend(ops);
+    let mut last: Option<&Arc<Hosted>> = None;
+    for op in &queued[from..] {
+        let hosted = match op {
+            Op::Upload { into, .. } | Op::Copy { into, .. } => into,
+            Op::Shows { hosted, .. } => hosted,
+        };
+        // (A change's upload or copies and its showing name one texture.)
+        if last.is_none_or(|l| !Arc::ptr_eq(l, hosted)) {
+            ahead(hosted);
+        }
+        last = Some(hosted);
+    }
+}
+
+/// Places held for the thread that makes textures ahead.
+const AHEAD_PLACES: usize = 16384;
+
+/// Has the thread `victyx-mips-ahead` make `hosted`'s texture before the
+/// drain that sends its copies needs it, so the submitting thread finds it
+/// made (`Host::mips_send`). Does not wait for a place in the thread's
+/// queue, nor for the thread to make anything: with no place left
+/// (diagnostics builds count the missed queue slot), or no thread, the drain
+/// makes it as
+/// before. The hand-over itself is the channel's (`try_send`): it shares
+/// the channel's synchronization with the thread's receive and wakes the
+/// thread if it sleeps, so it is short, not free. It is sent as a `Weak`,
+/// so a texture let go before the thread reaches it is not made and lives
+/// no longer.
+///
+/// Lock order: called under the handles' lock and the queue's ([`OPS`]);
+/// the channel is used last and only for the hand-over. The thread takes
+/// neither the handles' lock nor the queue's: it holds no lock of this
+/// module while it makes a texture.
+fn ahead(hosted: &Arc<Hosted>) {
+    if hosted.settled() {
+        return;
+    }
+    if let Some(send) = ahead_thread()
+        && let Err(std::sync::mpsc::TrySendError::Full(_)) = send.try_send(Arc::downgrade(hosted))
+    {
+        #[cfg(feature = "diagnostics")]
+        AHEAD_NO_PLACE.fetch_add(1, Relaxed);
+    }
+}
+
+/// The hand-over to the thread `victyx-mips-ahead` ([`ahead`]), which the
+/// first call starts: `None` when it could not be started. [`with_mips`]
+/// calls it ahead of the handles' lock, so the start (once a run) is paid
+/// by the run's first call into this module, with no lock of it held, and
+/// [`ahead`] finds the thread there.
+fn ahead_thread() -> Option<&'static std::sync::mpsc::SyncSender<Weak<Hosted>>> {
+    static THREAD: OnceLock<Option<std::sync::mpsc::SyncSender<Weak<Hosted>>>> = OnceLock::new();
+    let thread = THREAD.get_or_init(|| {
+        let (send, receive) = std::sync::mpsc::sync_channel::<Weak<Hosted>>(AHEAD_PLACES);
+        let work = move || {
+            crate::host::frame_thread();
+            for hosted in receive {
+                make_ahead_of(&hosted, Hosted::settled, Hosted::make_ahead);
+            }
+        };
+        match std::thread::Builder::new().name("victyx-mips-ahead".into()).spawn(work) {
+            Ok(_) => Some(send),
+            Err(e) => {
+                tracing::warn!("mip handles: no thread to make textures ahead, the drains make them: {e}");
+                None
+            }
+        }
+    });
+    thread.as_ref()
+}
+
+/// Textures left to the drain because the queue of the thread that makes
+/// them ahead had no place ([`ahead`]). Written under the queue's lock
+/// ([`OPS`]), so by one thread at a time; in diagnostics builds, for the drain
+/// line (`crate::texevents::DrainStats`).
+#[cfg(feature = "diagnostics")]
+static AHEAD_NO_PLACE: AtomicU64 = AtomicU64::new(0);
+
+/// [`AHEAD_NO_PLACE`] since the start.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn ahead_no_place() -> u64 {
+    AHEAD_NO_PLACE.load(Relaxed)
+}
+
+/// One texture for the thread that makes textures ahead: made with `make`
+/// if it still lives and `settled` says none made it yet. Whether `make`
+/// ran.
+fn make_ahead_of<T>(item: &Weak<T>, settled: impl FnOnce(&T) -> bool, make: impl FnOnce(&T)) -> bool {
+    let Some(item) = item.upgrade() else { return false };
+    if settled(&item) {
+        return false;
+    }
+    make(&item);
+    true
 }
 
 /// What waits for the submission about to start, in order.
@@ -729,9 +890,9 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
     }
     add(READS, 1);
     add(READ_BYTES, len);
-    // Made (and zeroed) before the lock: every way through below keeps it,
-    // and zeroing megabytes under `MIPS` held up the other threads.
-    let memory = Memory::zeroed(len as usize);
+    // Made before the lock: every way through below keeps it, and zeroing
+    // megabytes under `MIPS` (a block with no spare) holds up the other threads.
+    let memory = Memory::for_read(len as usize);
     with_mips(move |m| {
         let mut check = None;
         let change = match mip_record(m, handle) {
@@ -1535,7 +1696,7 @@ fn exchange(handle: u64, r: &Record, first: u32, shape: Arc<Shape>, hosted: Arc<
     add(EXCHANGED, 1);
     let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
     crate::texevents::handle_shows(handle, r.key, first, shape, hosted);
-    queued.extend(ops);
+    put(&mut queued, ops);
 }
 
 /// A plain image of a texture's level ([`cpu_image`]: level 0;
@@ -1737,10 +1898,29 @@ impl Store {
         }
     }
 
+    /// The kept textures `which` picks leave the store.
+    fn drop_kept_in(&mut self, frame: u64, which: impl Fn(&Hosted) -> bool) {
+        let picked: Vec<u64> = self
+            .kept
+            .iter()
+            .filter(|(_, name)| self.by_name.get(name).is_some_and(|s| which(&s.hosted)))
+            .map(|(&since, _)| since)
+            .collect();
+        for since in picked {
+            self.drop_kept(frame, since);
+        }
+    }
+
     /// The least recently kept texture leaves the store (counted): its
     /// bytes, none with nothing kept.
     fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
-        let (_, name) = self.kept.pop_first()?;
+        let since = *self.kept.first_key_value()?.0;
+        self.drop_kept(frame, since)
+    }
+
+    /// The texture kept at `since` leaves the store (counted): its bytes.
+    fn drop_kept(&mut self, frame: u64, since: u64) -> Option<u64> {
+        let name = self.kept.remove(&since)?;
         let s = self.by_name.remove(&name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
         self.going.push_back((crate::host::started(), frame, s.bytes));
@@ -1819,6 +1999,181 @@ pub(crate) fn kept_bytes() -> u64 {
     with_mips(|m| m.store.kept_bytes)
 }
 
+// ---------------------------------------------------------------------------
+// Heaps emptied.
+//
+// A heap of the streamed textures goes back to the system when it is empty
+// (`crate::texheap`), and those textures come and go a few megabytes at a
+// time: after some minutes of a drive most heaps hold a few textures each,
+// and up to half of the memory they take on the card holds nothing. So while
+// the card is short of memory, the textures of the heaps that hold least are
+// copied into the free space of fuller ones, some at a time, and the handles
+// that show them show the copies from then on. That is a change of the
+// handles' textures with nothing brought: the copy and the showing are queued
+// as a change's ([`exchange`]), and the texture left is retired as any.
+
+/// The most textures and bytes moved at a look: a part of a millisecond of
+/// the card's time.
+const MOVE_MOST: usize = 64;
+const MOVE_MOST_BYTES: u64 = 24 << 20;
+/// The textures no place was found for that end a look.
+const MOVE_MOST_REFUSED: usize = 8;
+/// Title frames between two looks, and after one that moved nothing.
+const MOVE_EVERY: u64 = 8;
+const MOVE_REST: u64 = 240;
+/// The title frame the next look is due at.
+static MOVE_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Has the thread `victyx-mips-move` look for textures to move, if a look is
+/// due and the card is short of memory. Called by one submission at a time
+/// (under the host's submission lock).
+fn empty_heaps_if_due() {
+    let frame = crate::frame::current();
+    if frame < MOVE_AT.load(Relaxed) {
+        return;
+    }
+    MOVE_AT.store(frame + MOVE_EVERY, Relaxed);
+    if !crate::cardmem::short() {
+        return;
+    }
+    static THREAD: OnceLock<Option<std::sync::mpsc::SyncSender<()>>> = OnceLock::new();
+    let thread = THREAD.get_or_init(|| {
+        let (send, receive) = std::sync::mpsc::sync_channel::<()>(1);
+        let work = move || {
+            for () in receive {
+                if empty_heaps() == 0 {
+                    MOVE_AT.store(crate::frame::current() + MOVE_REST, Relaxed);
+                }
+            }
+        };
+        match std::thread::Builder::new().name("victyx-mips-move".into()).spawn(work) {
+            Ok(_) => Some(send),
+            Err(e) => {
+                tracing::warn!("mip handles: no thread to empty half-used heaps of textures, they stay: {e}");
+                None
+            }
+        }
+    });
+    if let Some(send) = thread {
+        // (Full: a look is due already.)
+        let _ = send.try_send(());
+    }
+}
+
+/// A texture to move: the place of its heap among those to empty, its name
+/// in the store, and the handles that show it.
+struct Moving {
+    rank: usize,
+    hosted: Arc<Hosted>,
+    name: Option<Name>,
+    handles: Vec<u64>,
+}
+
+/// One look: the textures moved. What to move is found under the handles'
+/// lock, the textures it moves into are placed under no lock, and what is
+/// as it was by then is moved, under the lock again.
+fn empty_heaps() -> usize {
+    let Some(host) = crate::host::host() else { return 0 };
+    let heaps = crate::texheap::sparse();
+    if heaps.is_empty() {
+        return 0;
+    }
+    let _zone = victyx_tracy::zone!("mips: textures moved out of sparse heaps");
+    let found = with_mips(|m| to_move(m, &heaps));
+    let (mut placed, mut bytes, mut refused) = (Vec::new(), 0u64, 0usize);
+    for moving in found {
+        if placed.len() >= MOVE_MOST || bytes >= MOVE_MOST_BYTES || refused >= MOVE_MOST_REFUSED {
+            break;
+        }
+        let Some(old) = moving.hosted.made() else { continue };
+        let [levels, slices, planes] = crate::resource::shape_of(old, moving.hosted.desc());
+        if planes != 1 {
+            continue;
+        }
+        match crate::texheap::moved(&host.device, old) {
+            Some((texture, size)) => {
+                bytes += size;
+                placed.push((moving.hosted.moved(texture, size), moving, levels * slices));
+            }
+            None => refused += 1,
+        }
+    }
+    // (One not moved after all lets its new texture go.)
+    with_mips(|m| placed.into_iter().filter(|(into, moving, count)| move_one(m, moving, into, *count)).count())
+}
+
+/// The textures in `heaps` that may be moved, those of the first heaps
+/// first. The kept ones there are dropped: no handle shows them.
+fn to_move(m: &mut Mips, heaps: &[u64]) -> Vec<Moving> {
+    let ranks: HashMap<u64, usize> = heaps.iter().enumerate().map(|(rank, &heap)| (heap, rank)).collect();
+    let frame = crate::frame::current();
+    m.store.drop_kept_in(frame, |hosted| ranks.contains_key(&hosted.heap()));
+    let mut found: HashMap<*const Hosted, Moving> = HashMap::new();
+    for (index, slot) in m.slots.iter().enumerate() {
+        let Some(r) = &slot.record else { continue };
+        let Some((_, _, hosted)) = &r.shown else { continue };
+        let Some(&rank) = ranks.get(&hosted.heap()) else { continue };
+        found
+            .entry(Arc::as_ptr(hosted))
+            .or_insert_with(|| Moving { rank, hosted: hosted.clone(), name: r.shown_name, handles: Vec::new() })
+            .handles
+            .push(handle_of(index as u32, slot.generation));
+    }
+    let mut found: Vec<Moving> = found.into_values().filter(|moving| may_move(m, moving)).collect();
+    found.sort_by_key(|moving| moving.rank);
+    // (Beyond these a look has no use for more.)
+    found.truncate(MOVE_MOST + MOVE_MOST_REFUSED);
+    found
+}
+
+/// Whether `moving`'s texture may be moved now: everything that uses it is
+/// one of its handles, which shows it and has no change open (a change copies
+/// from the texture shown, and one that found this one in the store shows it
+/// later); its own copies are done; and no object of the layer's holds it,
+/// nor upload memory, for a loaded handle.
+fn may_move(m: &mut Mips, moving: &Moving) -> bool {
+    let hosted = &moving.hosted;
+    let users = match moving.name {
+        Some(name) => m.store.by_name.get(&name).filter(|s| Arc::ptr_eq(&s.hosted, hosted)).map(|s| s.users as usize),
+        None => Some(1),
+    };
+    hosted.still()
+        && users == Some(moving.handles.len())
+        && moving.handles.iter().all(|&handle| {
+            record_in(&mut m.slots, handle).is_ok_and(|r| {
+                r.shown.as_ref().is_some_and(|(_, _, shown)| Arc::ptr_eq(shown, hosted))
+                    && r.changes.is_empty()
+                    && r.loaded.as_ref().is_none_or(|l| l.objects == 0 && l.sent && l.before.is_none())
+            })
+        })
+}
+
+/// `moving`'s handles show `into` from now on, after a copy of all `count`
+/// subresources; false, and nothing done, where it may not be moved any
+/// more.
+fn move_one(m: &mut Mips, moving: &Moving, into: &Arc<Hosted>, count: u32) -> bool {
+    if !may_move(m, moving) {
+        return false;
+    }
+    let subresources = (0..count).map(|i| (i, i)).collect();
+    let mut ops = vec![Op::Copy { from: moving.hosted.clone(), into: into.clone(), subresources }];
+    for &handle in &moving.handles {
+        let Ok(r) = record_in(&mut m.slots, handle) else { continue };
+        let Some((first, shape, old)) = r.shown.take() else { continue };
+        exchange(handle, r, first, shape.clone(), into.clone(), std::mem::take(&mut ops));
+        r.shown = Some((first, shape, into.clone()));
+        if let Some(l) = r.loaded.as_mut() {
+            l.before = Some(old);
+        }
+    }
+    if let Some(s) = moving.name.and_then(|name| m.store.by_name.get_mut(&name)) {
+        s.hosted = into.clone();
+    }
+    crate::cardmem::add(crate::cardmem::MOVED, 1);
+    crate::cardmem::add(crate::cardmem::MOVED_BYTES, into.bytes().unwrap_or(0));
+    true
+}
+
 /// The latest title frame checked by a submission, plus one. Zero means
 /// no submission has checked the store yet.
 static SUBMISSION_TRIMMED: AtomicU64 = AtomicU64::new(0);
@@ -1829,6 +2184,7 @@ static SUBMISSION_TRIMMED: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn submission() {
     if SUBMISSION_TRIMMED.load(Relaxed) <= crate::frame::current() {
         trim_store_for_submission(&MIPS, &SUBMISSION_TRIMMED, crate::frame::current, Store::trim);
+        empty_heaps_if_due();
     }
 }
 
@@ -1979,6 +2335,9 @@ struct Loading {
     /// upload and exchange (its texture is in its resting state from then).
     unsent: Option<Unsent>,
     sent: bool,
+    /// Its texture before a move the drain has not sent ([`empty_heaps`]):
+    /// what [`level_image`] reads until then.
+    before: Option<Arc<Hosted>>,
 }
 
 /// A loaded handle's upload memory, kept until its upload is on the queue.
@@ -2046,7 +2405,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
         next_change: 0,
         cpu_slices: BTreeMap::new(),
         cpu_image: None,
-        loaded: Some(Box::new(Loading { field: false, told: false, objects: 0, row_prefix, unsent: None, sent: false })),
+        loaded: Some(Box::new(Loading { field: false, told: false, objects: 0, row_prefix, unsent: None, sent: false, before: None })),
     };
     let mut ops = Vec::new();
     match (&shape, &hosted) {
@@ -2094,7 +2453,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             *h = handle;
             let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
             crate::texevents::handle_shows(handle, key, 0, shape.clone(), hosted.clone());
-            queued.extend(ops);
+            put(&mut queued, ops);
         }
         handle
     });
@@ -2341,6 +2700,7 @@ pub(crate) fn sent(handle: u64) {
         {
             l.unsent = None;
             l.sent = true;
+            l.before = None;
         }
     });
 }
@@ -2397,7 +2757,7 @@ pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
                 }
                 Some(Got::Upload(u.buffer.clone(), u.base, plan))
             }
-            None if l.sent => Some(Got::Card(hosted, plan)),
+            None if l.sent => Some(Got::Card(l.before.clone().unwrap_or(hosted), plan)),
             None => {
                 premise(NOT_READ, || format!("level {level} of loaded handle {handle:#x} asked for: it had no upload memory"));
                 None
@@ -2409,7 +2769,7 @@ pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
             // SAFETY: the cloned resource keeps the mapping alive even if
             // the handle is sent or released. The footprints name an
             // immutable upload cut; the drain can read it concurrently.
-            let bytes = unsafe { tight(base, &plan.parts, plan.rows, plan.row_bytes) };
+            let bytes = unsafe { tight_upload(base, &plan.parts, plan.rows, plan.row_bytes) };
             drop(buffer);
             add(IMAGES_UPLOAD, 1);
             return Some(plan.image(bytes));
@@ -2564,6 +2924,76 @@ fn upload_footprints(
     Ok(())
 }
 
+/// Packs unsent rows directly from the write-combined upload mapping.
+///
+/// # Safety
+/// `base` holds every footprint in `parts`, the rows are immutable for the
+/// duration of the read, and the upload producer's writes are ordered before
+/// this call.
+unsafe fn tight_upload(
+    base: *const u8,
+    parts: &[(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)],
+    rows: u32,
+    row_bytes: u32,
+) -> Vec<u8> {
+    #[cfg(target_arch = "x86_64")]
+    if row_bytes >= 32
+        && std::arch::is_x86_feature_detected!("avx2")
+        && parts.iter().all(|(_, f)| {
+            base.wrapping_add(f.Offset as usize).addr().is_multiple_of(32)
+                && f.Footprint.RowPitch.is_multiple_of(32)
+        })
+    {
+        // SAFETY: AVX2 is available and every row starts on a 32-byte boundary.
+        return unsafe { tight_upload_avx2(base, parts, rows, row_bytes) };
+    }
+    // SAFETY: the caller guarantees every footprint is mapped and immutable.
+    unsafe { tight(base, parts, rows, row_bytes) }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn tight_upload_avx2(
+    base: *const u8,
+    parts: &[(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)],
+    rows: u32,
+    row_bytes: u32,
+) -> Vec<u8> {
+    use std::arch::x86_64::{_mm_mfence, _mm256_storeu_si256, _mm256_stream_load_si256};
+
+    let (rows, row_bytes) = (rows as usize, row_bytes as usize);
+    let capacity = parts
+        .iter()
+        .map(|(_, f)| f.Footprint.Depth as usize * rows * row_bytes)
+        .sum();
+    let mut out = Vec::with_capacity(capacity);
+
+    // SAFETY: the MIPS lock hand-off orders the producer's writes; MFENCE
+    // drains pending write-combined stores before MOVNTDQA reads them.
+    // Each aligned vector stays within its row; the scalar tail completes it.
+    unsafe {
+        _mm_mfence();
+        for (_, f) in parts {
+            let pitch = f.Footprint.RowPitch as usize;
+            for row in 0..f.Footprint.Depth as usize * rows {
+                let src = base.add(f.Offset as usize + row * pitch);
+                let end = row_bytes - row_bytes % 32;
+                let dst = out.spare_capacity_mut().as_mut_ptr().cast::<u8>();
+                for at in (0..end).step_by(32) {
+                    _mm256_storeu_si256(
+                        dst.add(at).cast(),
+                        _mm256_stream_load_si256(src.add(at).cast()),
+                    );
+                }
+                std::ptr::copy_nonoverlapping(src.add(end), dst.add(end), row_bytes - end);
+                out.set_len(out.len() + row_bytes);
+            }
+        }
+        _mm_mfence();
+    }
+    out
+}
+
 /// The pieces `parts` (footprints from `base`) as one plain image: per
 /// piece, per depth slice, `rows` rows of `row_bytes`.
 ///
@@ -2581,6 +3011,62 @@ unsafe fn tight(base: *const u8, parts: &[(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRI
         }
     }
     out
+}
+
+#[cfg(test)]
+mod upload_row_tests {
+    use super::*;
+
+    #[test]
+    fn upload_rows_keep_slice_order_and_exclude_padding() {
+        #[repr(align(32))]
+        struct Mapped([u8; 512]);
+        let mapped = Mapped(std::array::from_fn(|i| (i ^ (i >> 4)) as u8));
+        for (offset, pitch) in [(32, 96), (33, 96), (32, 97)] {
+            let footprint = |at| D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: at as u64,
+                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                    RowPitch: pitch as u32,
+                    Depth: 2,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let parts = [(5, footprint(256 + offset)), (1, footprint(offset))];
+            for width in [31, 32, 49, 64, 81] {
+                // SAFETY: both footprints hold two rows wholly inside the mapping.
+                let got = unsafe { tight_upload(mapped.0.as_ptr(), &parts, 1, width) };
+                let expected: Vec<_> = [
+                    256 + offset,
+                    256 + offset + pitch,
+                    offset,
+                    offset + pitch,
+                ]
+                .into_iter()
+                .flat_map(|at| {
+                    let at = at as usize;
+                    mapped.0[at..at + width as usize].iter().copied()
+                })
+                .collect();
+                assert_eq!(
+                    got,
+                    expected,
+                    "offset={offset}, pitch={pitch}, width={width}"
+                );
+
+                #[cfg(target_arch = "x86_64")]
+                if offset == 32
+                    && pitch == 96
+                    && width == 81
+                    && std::arch::is_x86_feature_detected!("avx2")
+                {
+                    // SAFETY: the CPU supports AVX2 and the mapped rows are 32-byte aligned.
+                    let avx2 = unsafe { tight_upload_avx2(mapped.0.as_ptr(), &parts, 1, width) };
+                    assert_eq!(avx2, expected);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2916,5 +3402,73 @@ pub(crate) fn line(frames: f64) {
         let all: Vec<String> =
             wrong.iter().zip(PREMISE_NAMES).filter(|(n, _)| **n > 0).map(|(n, name)| format!("{name} {n}")).collect();
         tracing::warn!("mip handles: premises found wrong since the start (each said once): {}", all.join("; "));
+    }
+}
+
+#[cfg(test)]
+mod make_ahead_tests {
+    use std::cell::Cell;
+    use std::sync::{Arc, Weak};
+
+    use super::{Spares, make_ahead_of};
+
+    #[test]
+    fn makes_a_live_unsettled_texture_once() {
+        let live = Arc::new(5u32);
+        let made = Cell::new(Vec::new());
+        let ran = make_ahead_of(&Arc::downgrade(&live), |_| false, |v| made.set(vec![*v]));
+        assert!(ran);
+        assert_eq!(made.take(), vec![5]);
+    }
+
+    #[test]
+    fn skips_a_texture_let_go_or_already_settled() {
+        let calls = Cell::new(0);
+        // Let go before the thread reached it: not upgraded, not made.
+        let gone = Arc::downgrade(&Arc::new(1u32));
+        assert!(!make_ahead_of(&gone, |_| false, |_| calls.set(calls.get() + 1)));
+        let never: Weak<u32> = Weak::new();
+        assert!(!make_ahead_of(&never, |_| false, |_| calls.set(calls.get() + 1)));
+        // Made (or settled unmade) by another maker first.
+        let settled = Arc::new(2u32);
+        assert!(!make_ahead_of(&Arc::downgrade(&settled), |_| true, |_| calls.set(calls.get() + 1)));
+        assert_eq!(calls.get(), 0);
+        // Positive control: the same calls on a live, unsettled one make it.
+        let live = Arc::new(3u32);
+        assert!(make_ahead_of(&Arc::downgrade(&live), |v| *v != 3, |_| calls.set(calls.get() + 1)));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn a_weak_does_not_keep_the_texture_alive() {
+        let strong = Arc::new(4u32);
+        let weak = Arc::downgrade(&strong);
+        drop(strong);
+        assert_eq!(weak.strong_count(), 0);
+        assert!(!make_ahead_of(&weak, |_| false, |_| panic!("a texture let go is never made")));
+    }
+
+    /// A block given back serves the next read of its size, what is kept is bounded, and a block of
+    /// no class is never kept.
+    #[test]
+    fn ended_reads_blocks_serve_later_reads() {
+        let mut spares = Spares::new();
+        assert_eq!(Spares::class(1), Some((0, 4 << 10)));
+        assert_eq!(Spares::class((4 << 10) + 1), Some((1, 8 << 10)));
+        assert_eq!(Spares::class(64 << 20), Some((14, 64 << 20)));
+        assert_eq!(Spares::class((64 << 20) + 1), None);
+        let block = vec![0u8; 8 << 10].into_boxed_slice();
+        let at = block.as_ptr();
+        assert!(spares.take(1).is_none());
+        assert!(spares.keep(block).is_none());
+        assert!(spares.take(0).is_none());
+        let again = spares.take(1).unwrap();
+        assert_eq!(again.as_ptr(), at);
+        assert_eq!(spares.bytes, 0);
+        assert!(spares.keep(vec![0u8; 5000].into_boxed_slice()).is_some());
+        for _ in 0..2 {
+            assert!(spares.keep(vec![0u8; 64 << 20].into_boxed_slice()).is_none());
+        }
+        assert!(spares.keep(vec![0u8; 4 << 10].into_boxed_slice()).is_some(), "past what is kept");
     }
 }

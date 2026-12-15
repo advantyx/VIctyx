@@ -243,7 +243,9 @@ If shaders made earlier still hitch on first use, close the game and delete only
 
 ### Antivirus warnings
 
-VIctyx is new, is not signed, and loads and patches another program in memory, so scanners may flag it. Compare the file's checksum with the one on the [release page](https://github.com/advantyx/VIctyx/releases): [checking a download](releases.md#verifying-a-download). You can also build it yourself from the source.
+A few scanners flag the launcher or the setup with names such as `Wacatac.B!ml`, `ml.score` or `high confidence`. Those are guesses by a machine-learning model, not a match with a known virus: the files are new, are not signed, and the setup carries the program inside itself. The launcher goes online only to GitHub, to look for updates and to fetch the add-ons you choose.
+
+If your antivirus removes a file, use the zip instead of the setup, and report the file to the antivirus maker as a false positive. Compare the file's checksum with the one on the [release page](https://github.com/advantyx/VIctyx/releases): [checking a download](releases.md#verifying-a-download). You can also build it yourself from the source.
 
 ### Linux
 

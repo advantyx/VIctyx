@@ -293,6 +293,8 @@ pub fn run(
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
     crate::subrender::recording_threads(&hash, image.base());
     bvh_builder(&image, &hash)?;
+    crate::title_code::install(&hash, image.base(), image.info());
+    crate::job_contexts::install(&hash, image.base());
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::fence_wait(&hash, image.base());
     crate::hooks::audio_mix_unlock(&hash, image.base());
@@ -345,6 +347,9 @@ pub fn run(
     // The render thread's frame-end wait (VICTYX_FRAME_AHEAD, build 1.0.2.1 only).
     // SAFETY: as above.
     unsafe { victyx_hle::ahead::install(image.base()) };
+    // The job workers the main thread waits for (VICTYX_JOIN_WAKE, build 1.0.2.1 only).
+    // SAFETY: as above.
+    unsafe { victyx_hle::joinwake::install(image.base()) };
     // The sampling profile of the busiest threads (VICTYX_SAMPLE).
     victyx_loader::sample_on_schedule(image.base());
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
@@ -1099,7 +1104,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let title = victyx_hle::runtime::Title::from_manifest(&manifest);
     let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
     let settings = storage.with_file_name("settings.ini");
-    let value = |key: &str| victyx_hle::settings::menu_value(&settings, key);
+    let value = victyx_hle::settings::menu_reader(&settings);
     let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 18] = [
         ("controls", "VICTYX_CONTROLS", |v| match v {
             "mnk" => Some("mnk"),

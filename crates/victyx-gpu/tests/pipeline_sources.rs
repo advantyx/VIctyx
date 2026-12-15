@@ -15,15 +15,18 @@ const NON_DESCRIPTOR_MODULES: &[(&str, &str)] = &[
     ("barriers", "runtime resource state transition emission on command lists"),
     ("bufobj", "buffer allocation and GPU address placement, not PSO descriptions"),
     ("capture", "runtime frame capture triggers and PIX/RenderDoc markers"),
+    ("cardmem", "how much card memory textures and placed resources may take, not PSO descriptions"),
     ("cardzones", "VRAM heap allocation zone counters and logging"),
     ("constcheck", "diagnostics-only constant buffer content validation"),
     ("copyback", "runtime GPU-to-CPU staging readbacks"),
     ("copystat", "allocation/copy statistics counters"),
+    ("cullfirst", "runtime-only classification of dependent culling shader pipelines and their skip guard"),
     ("culprits", "list of replacements whose compile lost the device; a listed one is left out before its source is named"),
     ("effects", "groups a made pipeline by its programs' names so its draws can be left out; never read while describing one"),
     ("allocators", "host command allocator leases and reuse"),
     ("marks", "marks in command lists for finding a hang"),
     ("watchindex", "order of watched title memory ranges"),
+    ("drivercache", "the graphics driver's own shader cache size, set outside any pipeline"),
     ("dlss", "upscaler dispatch runtime state, not shader/PSO naming"),
     ("finals", "present/final-target tracking and shutdown checks"),
     ("frame", "frame counters, pacing, and present hooks"),
@@ -37,6 +40,7 @@ const NON_DESCRIPTOR_MODULES: &[(&str, &str)] = &[
     ("loopreport", "diagnostics shader loop-limit telemetry buffer and readback"),
     ("made", "runtime created-resource tracking table"),
     ("memory", "title physical/virtual memory mapping bookkeeping"),
+    ("mesh_rest", "runtime-only rest pipeline bound after mesh draws on Intel; a separate PSO, not part of title pipeline blob identity"),
     ("mips", "streaming mip residency feedback tracking"),
     ("object", "D3D12 COM resource handle wrappers and lifetimes"),
     ("overlay", "debug overlay UI drawing and metrics"),
@@ -68,6 +72,7 @@ const NON_DESCRIPTOR_MODULES: &[(&str, &str)] = &[
     ("texture", "texture resource creation and view formatting helpers"),
     ("vmcalls", "console VM/guest ABI helper wrappers"),
     ("watch", "diagnostics-only resource watchpoints"),
+    ("wcheap", "write-combined heap ownership and release notifications, not pipeline descriptions"),
 ];
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -579,9 +584,11 @@ fn translator_setters_are_all_hashed_in_translation_settings() {
         ("set_host_nvidia", "host_nvidia"),
         ("set_host_without_rt", "soft_rt"),
         ("set_host_amd", "bvh_fences_enabled"),
-        ("set_host_packed_shifts", "packed_shifts"),
         ("set_single_return", "single_return"),
         ("set_ps_keep_waterfall_default", "ps_keep_waterfall_enabled"),
+        ("set_emulate_barycentrics", "barycentrics_emulated"),
+        ("set_host_intel", "host_is_intel"),
+        ("set_host_packed_shifts", "packed_shifts"),
     ]);
     let manifest_text = std::fs::read_to_string(src.join("pipeline/manifest.rs")).unwrap();
     let manifest_code = strip_comments_and_strings(&manifest_text);

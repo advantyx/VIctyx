@@ -610,7 +610,7 @@ fn fnv(bytes: &[u8]) -> u64 {
 
 /// What decides a request's decoded bytes.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Key([u8; KEY]);
+pub(super) struct Key([u8; KEY]);
 
 impl Hash for Key {
     #[inline]
@@ -622,7 +622,22 @@ impl Hash for Key {
 }
 
 impl Key {
-    fn of(file: &FileId, request: &Request) -> Key {
+    /// A number that differs from key to key, to spread them over locks.
+    pub(super) fn spread(&self) -> usize {
+        let mut hasher = KeyHasher::default();
+        self.hash(&mut hasher);
+        // (The map takes its place in a table from the low bits.)
+        (hasher.finish() >> 32) as usize
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(offset: u64) -> Key {
+        let mut key = [0u8; KEY];
+        key[24..32].copy_from_slice(&offset.to_le_bytes());
+        Key(key)
+    }
+
+    pub(super) fn of(file: &FileId, request: &Request) -> Key {
         let mut key = [0u8; KEY];
         let decoding = request.options & (ZLIB | BCPACK);
         let intermediate = if decoding & ZLIB != 0 { request.intermediate_size } else { 0 };

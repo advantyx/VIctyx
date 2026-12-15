@@ -83,10 +83,63 @@ struct State {
     /// When the update before this one began, and the updates' lengths this lap (ms).
     last: Option<Instant>,
     times: Vec<f32>,
+    /// What the process had used as the update before this one began.
+    used: Option<Used>,
+}
+
+/// A frame of a lap longer than this is said in the log, with what the process used in it.
+const SLOW_MS: f32 = 40.0;
+
+/// What the process has used so far.
+#[derive(Clone, Copy)]
+struct Used {
+    /// Processor time of all threads, and of the title's main thread (ms).
+    all: f64,
+    main: f64,
+    /// Pages brought in.
+    faults: u32,
+    /// Bytes read from files.
+    read: u64,
+    /// Pipelines made, and how long title threads waited for one (ms).
+    pipelines: u64,
+    waited: f64,
+    /// The longest waits for the card and for the submissions before it that ended in the last
+    /// frame (ms), not a sum.
+    longest: [f64; 2],
+}
+
+impl Used {
+    /// Now, on the title's main thread.
+    fn now() -> Self {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, GetProcessIoCounters, GetProcessTimes, GetThreadTimes, IO_COUNTERS};
+        let ms = |t: [FILETIME; 2]| {
+            t.iter().map(|t| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime)).sum::<u64>() as f64 / 1e4
+        };
+        // SAFETY: zeroed is valid for these plain structures; each call writes the one it is
+        // given, whole, and the handles are the process's and the thread's own.
+        unsafe {
+            let (mut at, mut left): (FILETIME, FILETIME) = std::mem::zeroed();
+            let (mut all, mut main): ([FILETIME; 2], [FILETIME; 2]) = std::mem::zeroed();
+            let mut io: IO_COUNTERS = std::mem::zeroed();
+            let mut memory: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+            memory.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            let process = GetCurrentProcess();
+            let [kernel, user] = &mut all;
+            GetProcessTimes(process, &mut at, &mut left, kernel, user);
+            let [kernel, user] = &mut main;
+            GetThreadTimes(GetCurrentThread(), &mut at, &mut left, kernel, user);
+            GetProcessIoCounters(process, &mut io);
+            K32GetProcessMemoryInfo(process, &mut memory, memory.cb);
+            let (pipelines, waited) = victyx_gpu::pipeline::made_and_waited();
+            Self { all: ms(all), main: ms(main), faults: memory.PageFaultCount, read: io.ReadTransferCount, pipelines, waited, longest: victyx_gpu::longest_waits() }
+        }
+    }
 }
 
 static TOUR: OnceLock<Tour> = OnceLock::new();
-static STATE: Mutex<State> = Mutex::new(State { phase: Phase::Waiting(None), frames: 0, last: None, times: Vec::new() });
+static STATE: Mutex<State> = Mutex::new(State { phase: Phase::Waiting(None), frames: 0, last: None, times: Vec::new(), used: None });
 
 /// The tuning laps' figures so far: the switch measured, its side, and the lap's figures.
 static TUNED: Mutex<Vec<(usize, bool, victyx_core::tune::Measured)>> = Mutex::new(Vec::new());
@@ -349,11 +402,18 @@ unsafe extern "C" fn before_update(_regs: *mut Regs) {
     };
     let now = Instant::now();
     let since_last = state.last.replace(now).map(|last| now.duration_since(last).as_secs_f32() * 1e3);
-    let State { phase, times, .. } = &mut *state;
+    let State { phase, times, used, .. } = &mut *state;
     match phase {
         Phase::Waiting(seen) => {
             let since = *seen.get_or_insert(now);
-            if now.duration_since(since) >= tour.after {
+            // Never while the first entry's hold leaves the ray-traced passes out
+            // (`victyx_gpu::pipeline::first_entry_walks_held`): a lap must measure the whole frame.
+            if now.duration_since(since) >= tour.after && victyx_gpu::pipeline::first_entry_walks_held() {
+                static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    tracing::info!("tour: waits until the ray-traced passes run (the first entry's hold)");
+                }
+            } else if now.duration_since(since) >= tour.after {
                 if setter_known(tour.base, entity) {
                     tracing::info!(laps = tour.laps, "tour: started");
                     victyx_gpu::overlay::lap_began();
@@ -371,6 +431,22 @@ unsafe extern "C" fn before_update(_regs: *mut Regs) {
             }
             let metres = tour.speed * now.duration_since(*start).as_secs_f32();
             let on_lap = (metres / tour.length) as u32;
+            let so_far = Used::now();
+            if let (Some(ms), Some(was)) = (since_last.filter(|ms| *ms > SLOW_MS), used.replace(so_far)) {
+                tracing::info!(
+                    ms = format_args!("{ms:.0}"),
+                    metres = format_args!("{:.0}", metres % tour.length),
+                    processor_ms = format_args!("{:.0}", so_far.all - was.all),
+                    main_thread_ms = format_args!("{:.0}", so_far.main - was.main),
+                    pages_in = so_far.faults.wrapping_sub(was.faults),
+                    read_kib = (so_far.read - was.read) >> 10,
+                    pipelines_made = so_far.pipelines - was.pipelines,
+                    pipelines_waited_ms = format_args!("{:.1}", so_far.waited - was.waited),
+                    card_wait_ms = format_args!("{:.0}", so_far.longest[0]),
+                    line_wait_ms = format_args!("{:.0}", so_far.longest[1]),
+                    "tour: slow frame"
+                );
+            }
             if on_lap > *lap {
                 let (secs, n) = (now.duration_since(*lap_start).as_secs_f32(), frames - *lap_frame);
                 let over_50_ms = times.iter().filter(|&&ms| ms > 50.0).count();

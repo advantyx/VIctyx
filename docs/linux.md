@@ -62,7 +62,7 @@ Install **Proton - Experimental** through Steam (or set `PROTONPATH=/path/to/pro
 2. **Prepare the folders, the Proton prefix, `d3dcompiler_47.dll` and the DLSS or FSR files:**
 
    ```bash
-   ./linux/setup.sh
+   ./linux/setup.sh --skip-d3dcompiler
    ```
 
    For NVIDIA DLSS, pass `--dlss-dir /path/to/folder` with the folder that holds `nvngx_dlss.dll` (or copy that file into `~/.local/share/victyx/dlss/`). `./linux/setup.sh --check` shows the state of the setup and changes nothing.
