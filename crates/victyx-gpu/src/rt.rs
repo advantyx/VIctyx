@@ -893,10 +893,29 @@ static P: [[AtomicU64; 4]; victyx_shader::emit::sites::PROGRAMS] =
 #[cfg(feature = "diagnostics")]
 static DECLARED: Mutex<Vec<(String, [u64; 3])>> = Mutex::new(Vec::new());
 
+/// Since the start: dispatches of programs with ray queries left out, for any reason: before the
+/// host side was ready, over a top level not built yet ([`drop_unbuilt`], the AMD guard), or in the
+/// first-entry hold ([`note_left_out_by_hold`]). The total of [`P_DROPPED`] over all
+/// programs, tables or not, in every build.
+static LEFT_OUT: AtomicU64 = AtomicU64::new(0);
+
+/// A dispatch left out by the first-entry hold of the walks (`pipeline::first_entry_walks_held`).
+pub(crate) fn note_left_out_by_hold() {
+    LEFT_OUT.fetch_add(1, Ordering::Relaxed);
+}
+
+/// [`LEFT_OUT`], for the frame-rate line.
+pub(crate) fn dispatches_left_out() -> u64 {
+    LEFT_OUT.load(Ordering::Relaxed)
+}
+
 /// Counts `what` for the program with this hash (as logs name it): in [`P`] if it is in the
 /// table, else (diagnostics builds) in [`DECLARED`]: a structure slot outside the table is
 /// one a replacement declares.
 fn count(hash: &str, what: usize) {
+    if what == P_DROPPED {
+        LEFT_OUT.fetch_add(1, Ordering::Relaxed);
+    }
     if let Some(k) = u64::from_str_radix(hash, 16).ok().and_then(victyx_shader::emit::sites::program) {
         P[k][what].fetch_add(1, Ordering::Relaxed);
         return;

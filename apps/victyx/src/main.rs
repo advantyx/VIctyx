@@ -443,6 +443,8 @@ fn main() -> Result<()> {
         } => {
             // The log's first lines: which VIctyx this is and what it runs on.
             header::print(&run_options(unimplemented, strict, execute, console, stream_budget, card_budget, title_args.len()));
+            // `VICTYX_STRICT=1`: its variables are in place before anything reads them.
+            victyx_core::strict::apply();
             // Safe Mode first: its environment overrides must be in place
             // before the settings menu's choices (which read and write the
             // environment), the advisor, the mods, or the title. Budgets

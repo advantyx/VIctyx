@@ -1283,6 +1283,12 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         // ([`waiting_for`]): a frame's budget used up returns without.
         // When worker spawning failed (`!workers()`), `start` already built `p`
         // synchronously; re-check before applying any budget/wait path.
+        //
+        // `VICTYX_PIPELINE_WAIT_ALL`: nothing waits in a budget or is skipped for a pipeline in
+        // the making, the quad mask variants included; the draw waits until it is made.
+        if p.made.get().is_none() && waits_for_every_pipeline() {
+            wait_for(p, frame);
+        }
         if p.made.get().is_none() {
             run_first_use_wait(
                 p,
@@ -1332,7 +1338,41 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             );
         }
     }
-    p.made.get()?.as_ref()
+    let Some(done) = p.made.get() else {
+        // Not made, and not waited for: the draw or dispatch is dropped (a quad mask variant
+        // is drawn with its base pipeline instead, [`NOT_READY`]).
+        NOT_READY[usize::from(p.base.is_some())].fetch_add(1, Ordering::Relaxed);
+        return None;
+    };
+    done.as_ref()
+}
+
+/// Since the start: calls of [`ready`] that found a pipeline not made and went on without it:
+/// [0] a pipeline's draw or dispatch skipped, [1] a quad mask variant not used (its base
+/// pipeline drawn). A pipeline that could not be made at all is not counted (it never will be).
+/// Both stay 0 with `VICTYX_PIPELINE_WAIT_ALL`.
+static NOT_READY: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+/// [`NOT_READY`], for the frame-rate line.
+pub(crate) fn not_ready_counts() -> [u64; 2] {
+    NOT_READY.each_ref().map(|c| c.load(Ordering::Relaxed))
+}
+
+/// `VICTYX_PIPELINE_WAIT_ALL=1` (also by `VICTYX_STRICT`): a draw or dispatch whose pipeline is
+/// not made waits for it, whatever the frame's budget, `VICTYX_PIPELINE_WAIT_MS` and the
+/// quad mask variants' fallback would say, and where [`waits_for_all`] is off. A cold start then
+/// takes as long as its pipelines take to make, and the title's watchdog is fed only where
+/// [`waits_for_all`] is on: a start that makes pipelines for long on a build without the
+/// heartbeat can be ended by it.
+fn waits_for_every_pipeline() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = victyx_core::switch::on("VICTYX_PIPELINE_WAIT_ALL");
+        if on {
+            tracing::info!("pipelines: every draw and dispatch waits for its pipeline, quad mask variants too (VICTYX_PIPELINE_WAIT_ALL)");
+        }
+        on
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

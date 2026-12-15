@@ -415,6 +415,9 @@ fn drain_held_with(presenting: Option<usize>, mut on_pix: impl FnMut(&Queue, Pix
         let mut moved = false;
         for q in queues {
             let force = presenting == Some(q);
+            // Whether a wait of this queue was passed unmet in this pass, and no
+            // submission has run behind it yet ([`PRESENT_SYNC`]).
+            let mut passed = false;
             // SAFETY: a live queue: one is freed and taken off the list
             // only with `RELEASING` held, which this pass holds
             // ([`release`]).
@@ -438,7 +441,13 @@ fn drain_held_with(presenting: Option<usize>, mut on_pix: impl FnMut(&Queue, Pix
                     Some(_) => None,
                 };
                 match held.remove(0) {
-                    Held::Wait(..) => {}
+                    Held::Wait(fence, value) => {
+                        // Only the presenting queue gets here with the fence short of the value.
+                        if force && crate::fence::value(fence.as_this()) < value {
+                            passed = true;
+                            PRESENT_SYNC[PS_FORCED_WAITS].fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
                     Held::Value(wait) => {
                         // The part behind the wait goes behind the write
                         // that meets it, on whichever host queue.
@@ -452,6 +461,8 @@ fn drain_held_with(presenting: Option<usize>, mut on_pix: impl FnMut(&Queue, Pix
                         // Passed at a present without being met: what the
                         // queue stood at.
                         if force && met.is_none() {
+                            passed = true;
+                            PRESENT_SYNC[PS_FORCED_WAITS].fetch_add(1, Ordering::Relaxed);
                             static SEEN: AtomicU64 = AtomicU64::new(0);
                             if SEEN.fetch_add(1, Ordering::Relaxed) < 16 {
                                 tracing::warn!(
@@ -514,6 +525,9 @@ fn drain_held_with(presenting: Option<usize>, mut on_pix: impl FnMut(&Queue, Pix
                             if ran {
                                 crate::list::recycle(lists, &order);
                             }
+                        }
+                        if force && std::mem::take(&mut passed) {
+                            PRESENT_SYNC[PS_FORCED_RUNS].fetch_add(1, Ordering::Relaxed);
                         }
                         if force {
                             #[cfg(feature = "diagnostics")]
@@ -591,6 +605,109 @@ pub(crate) fn release_held(by: Releaser) {
     }
 }
 
+/// Since the start, for the frame-rate line ([`present_sync`]): presents that waited for the
+/// presenting queue's waits to be met, the microseconds they waited, those whose wait ran out
+/// ([`PRESENT_WAIT`]), the waits the presenting queue was run past unmet at a present, and the
+/// submissions run behind such a wait. The last two are the work this layer does that the console
+/// would not: they stay 0 under `VICTYX_PRESENT_WAIT` unless a wait ran out.
+static PRESENT_SYNC: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+const PS_WAITED: usize = 0;
+const PS_WAITED_US: usize = 1;
+const PS_TIMEOUTS: usize = 2;
+const PS_FORCED_WAITS: usize = 3;
+const PS_FORCED_RUNS: usize = 4;
+
+/// [`PRESENT_SYNC`]: presents that waited, microseconds waited, waits that ran out, waits passed
+/// unmet at a present, submissions run behind one.
+pub(crate) fn present_sync() -> [u64; 5] {
+    PRESENT_SYNC.each_ref().map(|c| c.load(Ordering::Relaxed))
+}
+
+/// How long a present waits for the presenting queue's waits: they are met by the title's other
+/// threads (its CPU gate's store by a job, a fence signalled by its CPU), which go on while the
+/// present waits. A wait only the present's own thread can meet, by what it does after the
+/// present returns, is never met: the present then runs the queue past it as without the switch,
+/// and counts it ([`PS_TIMEOUTS`]).
+const PRESENT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// The limit once [`PRESENT_TIMEOUTS_IN_A_ROW`] presents in a row have run out theirs: such a
+/// title does not meet its waits in a present, and 2 s a frame is no way to go on. A present
+/// whose waits were met puts the long limit back.
+const PRESENT_WAIT_SHORT: std::time::Duration = std::time::Duration::from_millis(100);
+const PRESENT_TIMEOUTS_IN_A_ROW: u64 = 4;
+static TIMEOUTS_IN_A_ROW: AtomicU64 = AtomicU64::new(0);
+
+/// The limit of a present's wait when `in_a_row` presents before it ran out theirs.
+fn present_wait_limit(in_a_row: u64) -> std::time::Duration {
+    if in_a_row >= PRESENT_TIMEOUTS_IN_A_ROW { PRESENT_WAIT_SHORT } else { PRESENT_WAIT }
+}
+
+/// `VICTYX_PRESENT_WAIT=1` (also by `VICTYX_STRICT`): a present does not run what the presenting
+/// queue holds behind a wait that is not met; it waits for the wait ([`wait_for_waits`]).
+fn present_waits() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = victyx_core::switch::on("VICTYX_PRESENT_WAIT");
+        if on {
+            tracing::info!(
+                "queues: a present waits for the waits of what its queue holds, up to 2 s (VICTYX_PRESENT_WAIT)"
+            );
+        }
+        on
+    })
+}
+
+/// With `VICTYX_PRESENT_WAIT`, before the forced pass of a present: looks at the queues again and
+/// again, with [`RELEASING`] let go of between the looks (the fences' signals, the memory value
+/// watcher and the landings of other threads need it to meet the waits), until the presenting
+/// queue holds nothing or the limit of [`present_wait_limit`] is out. Gives the guard back.
+fn wait_for_waits(
+    mut guard: std::sync::MutexGuard<'static, ()>,
+    presenting: This,
+) -> std::sync::MutexGuard<'static, ()> {
+    let began = std::time::Instant::now();
+    let limit = present_wait_limit(TIMEOUTS_IN_A_ROW.load(Ordering::Relaxed));
+    let mut looks = 0u32;
+    let mut waited = false;
+    loop {
+        RECHECK.store(false, Ordering::SeqCst);
+        drain_held(None);
+        if lock(&queue(presenting).held).is_empty() {
+            TIMEOUTS_IN_A_ROW.store(0, Ordering::Relaxed);
+            break;
+        }
+        if began.elapsed() >= limit {
+            let ran_out = PRESENT_SYNC[PS_TIMEOUTS].fetch_add(1, Ordering::Relaxed) + 1;
+            TIMEOUTS_IN_A_ROW.fetch_add(1, Ordering::Relaxed);
+            if ran_out <= 8 {
+                tracing::warn!(
+                    waited_ms = began.elapsed().as_millis() as u64,
+                    ran_out,
+                    held = ?held_report(),
+                    "queues: a present waited for the waits of its queue and they were not met; the queue runs on past them (VICTYX_PRESENT_WAIT)"
+                );
+            }
+            break;
+        }
+        if !waited {
+            waited = true;
+            PRESENT_SYNC[PS_WAITED].fetch_add(1, Ordering::Relaxed);
+        }
+        drop(guard);
+        let _noted = crate::stall::doing(crate::stall::Doing::LineWait, 0);
+        if looks < 64 {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        looks += 1;
+        guard = releasing(Releaser::Present);
+    }
+    if waited {
+        PRESENT_SYNC[PS_WAITED_US].fetch_add(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
+    guard
+}
+
 /// At a present: runs the normal pass (when `late`) and then allows the
 /// presenting queue past unmet waits. A single `RELEASING` guard keeps the
 /// two passes together so late mode submits ready producers first.
@@ -603,11 +720,14 @@ fn release_held_at_present_inner(
         return;
     }
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Release);
-    let guard = releasing(Releaser::Present);
+    let mut guard = releasing(Releaser::Present);
     before_drain();
     RECHECK.store(false, Ordering::SeqCst);
     if late {
         drain_held(None);
+    }
+    if present_waits() {
+        guard = wait_for_waits(guard, presenting);
     }
     drain_held(Some(presenting as usize));
     drop(guard);
@@ -1254,7 +1374,8 @@ extern "system" fn present(
     // present, the work still held by the presenting queue, passing unmet
     // waits. The log shows "a wait for a memory value was not met at a
     // present" (the first 16) and "a queue still held a submission at a
-    // present" (once).
+    // present" (once). `VICTYX_PRESENT_WAIT` waits for the waits instead
+    // ([`wait_for_waits`]); the counts of both are in [`present_sync`].
     release_held_at_present(this, crate::host::late());
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     if cfg!(feature = "diagnostics") && frame.is_power_of_two() {
@@ -1468,6 +1589,15 @@ mod tests {
     use super::*;
 
     const SRGB: u32 = 0; // DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+
+    #[test]
+    fn a_present_waits_long_until_its_waits_ran_out_in_a_row() {
+        let long = present_wait_limit(0);
+        assert_eq!(long, std::time::Duration::from_secs(2));
+        assert_eq!(present_wait_limit(PRESENT_TIMEOUTS_IN_A_ROW - 1), long);
+        assert!(present_wait_limit(PRESENT_TIMEOUTS_IN_A_ROW) < long);
+        assert!(present_wait_limit(u64::MAX) < long);
+    }
 
     fn plane(colour_space: u32, resource: &This) -> Plane {
         Plane {

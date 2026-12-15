@@ -3276,6 +3276,38 @@ fn card_memory_line([own, shared]: [[u64; 4]; 2]) -> String {
     )
 }
 
+/// The line after the frame line, in every build: what the engine left out or ran early, as
+/// totals since the start. All of it is meant to be 0 under `VICTYX_STRICT=1`
+/// (`victyx_core::strict`), except `rt_left_out` on an AMD card, where `VICTYX_DROP_UNBUILT_RT`
+/// leaves out a dispatch over a top level not built yet and the figure counts it.
+/// - `not_ready_skips`: draws and dispatches skipped for a pipeline not made
+///   (`VICTYX_PIPELINE_WAIT_ALL` waits instead); `quad_variant_fallbacks`: drawn with the base
+///   pipeline for want of the quad mask variant.
+/// - `indirect_dropped`: indirect executions not run (a signature the host cannot run, a record
+///   or pipeline not ready, an indirect mesh dispatch); `unsupported_signatures`: of them, those
+///   whose signature has more than one argument or cannot be read.
+/// - `rt_left_out`: dispatches over ray-tracing structures left out (host side not ready, top
+///   level not built yet, the first-entry hold).
+/// - `mesh_yz_ignored`: direct mesh dispatches with a y or z count over 1, run as x groups.
+/// - `presents_waited` / `present_wait_ms` / `present_wait_ran_out`: presents that waited for
+///   their queue's waits (`VICTYX_PRESENT_WAIT`), the time, and those that gave up after the
+///   limit; `waits_passed_unmet` / `forced_submissions`: waits a present ran its queue past,
+///   and the submissions run behind them.
+fn strict_line() {
+    let [not_ready, variants] = crate::pipeline::not_ready_counts();
+    let [indirect, unsupported] = crate::list::indirect_totals();
+    let [waited, waited_us, ran_out, passed, forced] = crate::queue::present_sync();
+    tracing::info!(
+        "  strict counters since the start: not_ready_skips {not_ready}, quad_variant_fallbacks {variants}, \
+         indirect_dropped {indirect}, unsupported_signatures {unsupported}, rt_left_out {}, mesh_yz_ignored {}, \
+         presents_waited {waited}, present_wait_ms {:.1}, present_wait_ran_out {ran_out}, \
+         waits_passed_unmet {passed}, forced_submissions {forced}",
+        crate::rt::dispatches_left_out(),
+        crate::list::mesh_yz_ignored(),
+        waited_us as f64 / 1e3,
+    );
+}
+
 /// The line after the frame line, indented as its continuation, while
 /// there is anything to say (`crate::pipeline::since_report`): the host
 /// pipelines made (loaded or compiled) and the title threads' waits for one
@@ -19522,6 +19554,7 @@ impl Meter {
                 making = crate::pipeline::making(),
                 busy = busy_text(busy),
             );
+            strict_line();
             if let Some(groups) = host_if_initialized().and_then(|h| h.video_memory_groups()) {
                 let line = card_memory_line(groups);
                 // Kept for the summary a crashed run ends with.
@@ -20165,10 +20198,12 @@ mod meter_tests {
                     )
                 })
             });
-        // Only the card's memory, where a device reports it, comes between.
+        // Only the strict counters and the card's memory, where a device reports it, come between.
         let after = |report: &[String]| -> Option<String> {
             let mut after = from_the_frame_line(report)[1..].iter();
-            after.find(|l| !l.starts_with("  card memory, ")).cloned()
+            after
+                .find(|l| !l.starts_with("  card memory, ") && !l.starts_with("  strict counters "))
+                .cloned()
         };
         let said = "  Reflex: 3 sleeps before a game tick since the last line, 5.0 ms on average, the longest 9.0 ms";
         assert_eq!(after(&reports[0]).as_deref(), Some(said), "{reports:#?}");

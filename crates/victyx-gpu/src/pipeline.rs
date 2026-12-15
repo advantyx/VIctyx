@@ -759,6 +759,13 @@ pub(crate) fn quad_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     make::ready(p.quad.get_or_init(|| make::shared(make::Pending::quad_of(&p.host))))
 }
 
+/// Calls that found a pipeline not made and went on without it, since the start: draws and
+/// dispatches skipped, and quad mask variants drawn as their base pipeline
+/// (`VICTYX_PIPELINE_WAIT_ALL` keeps both at 0).
+pub(crate) fn not_ready_counts() -> [u64; 2] {
+    make::not_ready_counts()
+}
+
 /// Host pipelines queued and not made yet.
 pub(crate) fn making() -> u64 {
     make::waiting()

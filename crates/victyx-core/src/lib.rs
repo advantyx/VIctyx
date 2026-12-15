@@ -19,6 +19,7 @@ pub mod pad;
 mod placeholders;
 pub mod policy;
 pub mod runinfo;
+pub mod strict;
 pub mod switch;
 pub mod tune;
 pub mod upscale;

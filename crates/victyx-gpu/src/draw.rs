@@ -4975,6 +4975,7 @@ impl State {
             // entry with a driver (`crate::pipeline::first_entry_walks_held`): there the card
             // never came back from the first of them.
             if (plan.structures || stage.heap_structures) && crate::pipeline::first_entry_walks_held() {
+                crate::rt::note_left_out_by_hold();
                 return false;
             }
             // A program that reads title memory by address and traces no host structure walks

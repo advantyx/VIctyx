@@ -175,6 +175,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "VICTYX_DS_LIGHTBAR",
     "VICTYX_DS_HAPTICS",
     "VICTYX_HAPTICS_GAIN_DB",
+    "VICTYX_PIPELINE_WAIT_ALL",
+    "VICTYX_PRESENT_WAIT",
+    "VICTYX_STRICT",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["VICTYX_PRELOAD_", "VICTYX_LOG_"];

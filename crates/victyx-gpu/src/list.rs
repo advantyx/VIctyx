@@ -3023,7 +3023,8 @@ mod state {
     pub(super) extern "system" fn dispatch_mesh(this: This, x: u32, y: u32, z: u32) {
         let _zone = victyx_tracy::zone_fine!("list: mesh dispatch");
         super::count_draw();
-        if y * z != 1 {
+        if y.saturating_mul(z) != 1 {
+            super::MESH_YZ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!(x, y, z, "mesh dispatches: one with y or z groups; only x is run (said once)"));
         }
@@ -3043,6 +3044,7 @@ mod state {
         let _zone = victyx_tracy::zone_fine!("list: mesh dispatch");
         super::count_draw();
         if indirect != 0 {
+            super::count_indirect_dropped(false);
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::warn!("mesh dispatches: an indirect one dropped (said once)"));
             return;
@@ -3178,6 +3180,8 @@ extern "system" fn execute_indirect(
     }
     count_draw();
     let Some((stride, args)) = crate::signature::layout(signature) else {
+        // No signature to read: dropped, and counted as one the host cannot run.
+        count_indirect_dropped(true);
         return;
     };
     let address = indirect_record_bytes(args, stride, max).and_then(|bytes| {
@@ -3214,7 +3218,9 @@ extern "system" fn execute_indirect(
     if outcome != crate::draw::Prepare::Dropped {
         return;
     }
-    INDIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // (A signature of more than one argument changes root arguments or the like: the host's
+    // indirect execution takes one argument per record.)
+    count_indirect_dropped(args.len() != 1);
     static SEEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if !seen.contains(&(signature as usize)) {
@@ -3235,6 +3241,36 @@ pub(crate) fn take_indirect() -> u64 {
     INDIRECT.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 static INDIRECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Since the start: indirect executions dropped (an execute-indirect call, or a mesh dispatch
+/// with its group counts in GPU memory), and of them those of a signature the host cannot run
+/// (more than one argument per record, or none readable).
+static INDIRECT_TOTAL: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// One indirect execution dropped; `unsupported`: for a signature the host cannot run.
+fn count_indirect_dropped(unsupported: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    INDIRECT.fetch_add(1, Relaxed);
+    INDIRECT_TOTAL[0].fetch_add(1, Relaxed);
+    if unsupported {
+        INDIRECT_TOTAL[1].fetch_add(1, Relaxed);
+    }
+}
+
+/// [`INDIRECT_TOTAL`] for the frame-rate line: dropped since the start, and of them unsupported signatures.
+pub(crate) fn indirect_totals() -> [u64; 2] {
+    INDIRECT_TOTAL.each_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Mesh dispatches since the start that asked for more than one group in y or z (the title's
+/// are `(x, 1, 1)` by construction, so this stays 0).
+static MESH_YZ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [`MESH_YZ`], for the frame-rate line.
+pub(crate) fn mesh_yz_ignored() -> u64 {
+    MESH_YZ.load(std::sync::atomic::Ordering::Relaxed)
+}
 fn count_dispatch() {
     list_census_add(1);
     if cfg!(feature = "diagnostics") { DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
@@ -3836,6 +3872,18 @@ mod pix_table_tests {
             color: MarkerColor::None,
             timestamp: 0,
         }
+    }
+
+    #[test]
+    fn a_dropped_indirect_execution_is_in_the_totals_and_an_unsupported_one_in_both() {
+        // (Other tests may drop one too: only a rise is asserted.)
+        let before = indirect_totals();
+        count_indirect_dropped(false);
+        let middle = indirect_totals();
+        assert!(middle[0] > before[0]);
+        count_indirect_dropped(true);
+        let after = indirect_totals();
+        assert!(after[0] > middle[0] && after[1] > before[1]);
     }
 
     #[test]
