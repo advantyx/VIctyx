@@ -6660,6 +6660,7 @@ impl State {
             // SAFETY: an open list with everything set.
             _ => unsafe { list.list.Dispatch(x, y, z) },
         }
+        order_after(list, p);
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
@@ -9791,6 +9792,9 @@ impl State {
         if kind == MESH && (crate::mesh_rest::fenced() || crate::mesh_rest::rest_direct()) {
             list.leave_mesh();
         }
+        if kind == DISPATCH {
+            order_after(list, p);
+        }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
@@ -9810,6 +9814,17 @@ impl State {
 /// The thread groups that hold `threads` threads in each dimension of a
 /// compute pipeline's program: each count divided by the console program's
 /// group size, rounded up. The host starts every lane of the last group.
+/// After a dispatch of `p`: the wait of the layer's own its program has, if any
+/// (`crate::barriers::Wait::after_dispatch`: the window cull's).
+fn order_after(list: &HostList, p: &HostPipeline) {
+    let Some(stage) = p.stages.first() else { return };
+    if let Some(wait) = crate::barriers::Wait::after_dispatch(&stage.shader.hash) {
+        crate::barriers::wait(list, wait);
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| tracing::info!("window cull: dispatched; its writes ordered before later work"));
+    }
+}
+
 fn groups_of(p: &HostPipeline, threads: [u32; 3]) -> [u32; 3] {
     let Some(stage) = p.stages.first() else { return threads };
     let Some(group) = stage.translated().threads.filter(|g| !g.contains(&0)) else {

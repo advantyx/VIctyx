@@ -264,4 +264,10 @@
     // waves, and 16 x 16-pixel blocks stand in the shadows of local lights. WaveWide would
     // exchange at 115 barriers, 108 of them in loops; a lane pair needs none.
     (0x2620_6188_6907_2a85, Rule::LanePairs),
+    // CS_TraceShadowRays_ScreenSpaceOnlyFullRes (8 x 8 threads: one 8 x 8-pixel tile per console
+    // wave). 0x1308-0x1330: `s_bcnt1_i32_b64` of VCC choose the whole tile's path ("some pixel
+    // needs a ray", "every pixel is below the cut-off"); a half-wave would choose for its four
+    // rows alone. (larp-amd 4.7.4, issue 1148; megafist-dragon's upstream pull request 468 via
+    // recompdev/tequila 94e3ef88.)
+    (0xeb9a_057a_81d1_8c42, Rule::WaveWide),
 ]

@@ -44,9 +44,40 @@ static uint3 gl_WorkGroupID;
 struct SPIRV_Cross_Input
 {
     uint3 gl_WorkGroupID : SV_GroupID;
+    uint victyx_thread_in : SV_GroupIndex; // for victyx_group64_*
 };
 
 groupshared uint _79[1155];
+
+// VIctyx (after larponarc 0d57e31): the thread group is one console wave of 64 and runs as two host
+// waves of 32. Where lane 0 decides the tile from agreement votes, minimums and sums it takes times
+// 1/64, each host wave had only its own 32 lanes' part, so the mean it took was half the console's.
+// These take those operations over the group's 64 threads through group memory. Every thread of the
+// group reaches each call.
+static uint victyx_thread64;
+groupshared uint victyx_group64_slots[2];
+// Each host wave's first lane leaves `v` in its slot; every thread reads both.
+uint2 victyx_group64_gather(uint v)
+{
+    if (WaveIsFirstLane()) { victyx_group64_slots[victyx_thread64 / 32u] = v; }
+    GroupMemoryBarrierWithGroupSync();
+    uint2 r = uint2(victyx_group64_slots[0], victyx_group64_slots[1]);
+    GroupMemoryBarrierWithGroupSync();
+    return r;
+}
+float victyx_group64_min(float v) { uint2 p = victyx_group64_gather(asuint(WaveActiveMin(v))); return min(asfloat(p.x), asfloat(p.y)); }
+uint victyx_group64_min_u(uint v) { uint2 p = victyx_group64_gather(WaveActiveMin(v)); return min(p.x, p.y); }
+float victyx_group64_sum(float v) { uint2 p = victyx_group64_gather(asuint(WaveActiveSum(v))); return asfloat(p.x) + asfloat(p.y); }
+bool victyx_group64_any(bool d) { uint2 p = victyx_group64_gather(WaveActiveAnyTrue(d) ? 1u : 0u); return (p.x | p.y) != 0u; }
+// The group's first thread's `v`.
+uint victyx_group64_first(uint v)
+{
+    if (victyx_thread64 == 0u) { victyx_group64_slots[0] = v; }
+    GroupMemoryBarrierWithGroupSync();
+    uint r = victyx_group64_slots[0];
+    GroupMemoryBarrierWithGroupSync();
+    return r;
+}
 
 #include "trace_shadow_rays.hlsli"
 
@@ -3922,25 +3953,25 @@ void comp_main()
         precise float _14789 = 0.5f + _14770;
         uint _14790 = uint(_14789);
         uint _14791 = ((_14777 != 0u) ? firstbitlow(_14777) : ((_14778 == 0u) ? _14780 : (_14780 + 32u))) & 31u;
-        uint _14792 = WaveReadLaneAt(_14790, _14791);
-        uint4 _14795 = WaveActiveBallot(!(_14792 == _14790));
+        uint _14792 = victyx_group64_first(_14790);
+        uint4 _14795 = uint4(victyx_group64_any(!(_14792 == _14790)) ? 1u : 0u, 0u, 0u, 0u);
         uint _14796 = _14795.x;
         uint _14803 = ((countbits(_13676 ? 0u : _14796) + countbits(_13676 ? _14796 : 0u)) != 0u) ? 0u : 1u;
         bool _14804 = _14803 != 0u;
-        uint _14805 = WaveReadLaneAt(_14767, _14791);
+        uint _14805 = victyx_group64_first(_14767);
         bool _14806 = _14805 == _14767;
-        uint4 _14808 = WaveActiveBallot(!_14806);
+        uint4 _14808 = uint4(victyx_group64_any(!_14806) ? 1u : 0u, 0u, 0u, 0u);
         uint _14809 = _14808.x;
         bool _14818 = (((countbits(_13676 ? 0u : _14809) + countbits(_13676 ? _14809 : 0u)) != 0u) ? 0u : 1u) != 0u;
-        uint _14819 = WaveActiveMin(_14767);
-        float _14820 = WaveActiveSum(_14769);
-        float _14821 = WaveActiveSum((_14769 == 0.0f) ? 0.0f : _14786);
+        uint _14819 = victyx_group64_min_u(_14767);
+        float _14820 = victyx_group64_sum(_14769);
+        float _14821 = victyx_group64_sum((_14769 == 0.0f) ? 0.0f : _14786);
         precise float _14822 = 1.0f / _13642;
         precise float _14827 = _13625 * _14822;
-        float _14836 = WaveActiveMin(asfloat((((-1000.0f) < _13599) || ((-1000.0f) > _13599)) ? asuint(((_13625 == 0.0f) || (_14822 == 0.0f)) ? 0.0f : _14827) : 1176256512u));
+        float _14836 = victyx_group64_min(asfloat((((-1000.0f) < _13599) || ((-1000.0f) > _13599)) ? asuint(((_13625 == 0.0f) || (_14822 == 0.0f)) ? 0.0f : _14827) : 1176256512u));
         uint _14842 = ((10000.0f < _14836) || (10000.0f > _14836)) ? asuint(_14836) : 0u;
         float _14843 = asfloat(_14842);
-        uint4 _14849 = WaveActiveBallot((_14803 == 0u) && (4.0f < float(uint(_14843))));
+        uint4 _14849 = uint4(victyx_group64_any((_14803 == 0u) && (4.0f < float(uint(_14843)))) ? 1u : 0u, 0u, 0u, 0u);
         uint _14850 = _14849.x;
         bool _14858 = uint((countbits(_13676 ? 0u : _14850) + countbits(_13676 ? _14850 : 0u)) != 0u) != 0u;
         precise float _14873 = 1.0f / float((_14819 > 1u) ? _14819 : 1u);
@@ -4108,5 +4139,6 @@ void comp_main()
 void main(SPIRV_Cross_Input stage_input)
 {
     gl_WorkGroupID = stage_input.gl_WorkGroupID;
+    victyx_thread64 = stage_input.victyx_thread_in;
     comp_main();
 }
