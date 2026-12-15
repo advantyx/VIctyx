@@ -3289,9 +3289,9 @@ fn card_memory_line([own, shared]: [[u64; 4]; 2]) -> String {
 /// - `rt_left_out`: dispatches over ray-tracing structures left out (host side not ready, top
 ///   level not built yet, the first-entry hold).
 /// - `mesh_yz_ignored`: direct mesh dispatches with a y or z count over 1, run as x groups.
-/// - `presents_waited` / `present_wait_ms` / `present_wait_ran_out`: presents that waited for
-///   their queue's waits (`VICTYX_PRESENT_WAIT`), the time, and those that gave up after the
-///   limit; `waits_passed_unmet` / `forced_submissions`: waits a present ran its queue past,
+/// - `presents_waited` / `present_wait_ms` / `present_waits_over_2s`: presents that waited for
+///   their queue's waits (`VICTYX_PRESENT_WAIT`, which has no limit), the time, and those that
+///   waited over 2 s (said in the log); `waits_passed_unmet` / `forced_submissions`: waits a present ran its queue past,
 ///   and the submissions run behind them.
 fn strict_line() {
     let [not_ready, variants] = crate::pipeline::not_ready_counts();
@@ -3300,7 +3300,7 @@ fn strict_line() {
     tracing::info!(
         "  strict counters since the start: not_ready_skips {not_ready}, quad_variant_fallbacks {variants}, \
          indirect_dropped {indirect}, unsupported_signatures {unsupported}, rt_left_out {}, mesh_yz_ignored {}, \
-         presents_waited {waited}, present_wait_ms {:.1}, present_wait_ran_out {ran_out}, \
+         presents_waited {waited}, present_wait_ms {:.1}, present_waits_over_2s {ran_out}, \
          waits_passed_unmet {passed}, forced_submissions {forced}",
         crate::rt::dispatches_left_out(),
         crate::list::mesh_yz_ignored(),

@@ -609,7 +609,7 @@ pub(crate) fn release_held(by: Releaser) {
 /// presenting queue's waits to be met, the microseconds they waited, those whose wait ran out
 /// ([`PRESENT_WAIT`]), the waits the presenting queue was run past unmet at a present, and the
 /// submissions run behind such a wait. The last two are the work this layer does that the console
-/// would not: they stay 0 under `VICTYX_PRESENT_WAIT` unless a wait ran out.
+/// would not: they stay 0 under `VICTYX_PRESENT_WAIT`, which never runs a queue past its waits.
 static PRESENT_SYNC: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 const PS_WAITED: usize = 0;
 const PS_WAITED_US: usize = 1;
@@ -617,28 +617,24 @@ const PS_TIMEOUTS: usize = 2;
 const PS_FORCED_WAITS: usize = 3;
 const PS_FORCED_RUNS: usize = 4;
 
-/// [`PRESENT_SYNC`]: presents that waited, microseconds waited, waits that ran out, waits passed
-/// unmet at a present, submissions run behind one.
+/// [`PRESENT_SYNC`]: presents that waited, microseconds waited, presents that waited over
+/// [`PRESENT_WARN`] (and said so), waits passed unmet at a present, submissions run behind one.
 pub(crate) fn present_sync() -> [u64; 5] {
     PRESENT_SYNC.each_ref().map(|c| c.load(Ordering::Relaxed))
 }
 
-/// How long a present waits for the presenting queue's waits: they are met by the title's other
-/// threads (its CPU gate's store by a job, a fence signalled by its CPU), which go on while the
-/// present waits. A wait only the present's own thread can meet, by what it does after the
-/// present returns, is never met: the present then runs the queue past it as without the switch,
-/// and counts it ([`PS_TIMEOUTS`]).
-const PRESENT_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-/// The limit once [`PRESENT_TIMEOUTS_IN_A_ROW`] presents in a row have run out theirs: such a
-/// title does not meet its waits in a present, and 2 s a frame is no way to go on. A present
-/// whose waits were met puts the long limit back.
-const PRESENT_WAIT_SHORT: std::time::Duration = std::time::Duration::from_millis(100);
-const PRESENT_TIMEOUTS_IN_A_ROW: u64 = 4;
-static TIMEOUTS_IN_A_ROW: AtomicU64 = AtomicU64::new(0);
+/// A present waits for the presenting queue's waits for as long as they take: they are met by the
+/// title's other threads (its CPU gate's store by a job, a fence signalled by its CPU), which go
+/// on while the present waits. There is no limit after which the queue is run past them. A wait
+/// longer than this is said in the log, again at each doubling, and counted ([`PS_TIMEOUTS`]);
+/// one that only the present's own thread could meet would hold the game there, and
+/// `VICTYX_PRESENT_WAIT=0` is the way out.
+const PRESENT_WARN: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// The limit of a present's wait when `in_a_row` presents before it ran out theirs.
-fn present_wait_limit(in_a_row: u64) -> std::time::Duration {
-    if in_a_row >= PRESENT_TIMEOUTS_IN_A_ROW { PRESENT_WAIT_SHORT } else { PRESENT_WAIT }
+/// When a present that has waited `waited`, last said at `said`, says it again: at
+/// [`PRESENT_WARN`], then at each doubling.
+fn present_warn_due(waited: std::time::Duration, said: Option<std::time::Duration>) -> bool {
+    waited >= said.map_or(PRESENT_WARN, |s| s * 2)
 }
 
 /// `VICTYX_PRESENT_WAIT=1` (also by `VICTYX_STRICT`): a present does not run what the presenting
@@ -649,7 +645,7 @@ fn present_waits() -> bool {
         let on = victyx_core::switch::on("VICTYX_PRESENT_WAIT");
         if on {
             tracing::info!(
-                "queues: a present waits for the waits of what its queue holds, up to 2 s (VICTYX_PRESENT_WAIT)"
+                "queues: a present waits for the waits of what its queue holds, for as long as they take (VICTYX_PRESENT_WAIT)"
             );
         }
         on
@@ -659,34 +655,32 @@ fn present_waits() -> bool {
 /// With `VICTYX_PRESENT_WAIT`, before the forced pass of a present: looks at the queues again and
 /// again, with [`RELEASING`] let go of between the looks (the fences' signals, the memory value
 /// watcher and the landings of other threads need it to meet the waits), until the presenting
-/// queue holds nothing or the limit of [`present_wait_limit`] is out. Gives the guard back.
+/// queue holds nothing, however long that is. Gives the guard back.
 fn wait_for_waits(
     mut guard: std::sync::MutexGuard<'static, ()>,
     presenting: This,
 ) -> std::sync::MutexGuard<'static, ()> {
     let began = std::time::Instant::now();
-    let limit = present_wait_limit(TIMEOUTS_IN_A_ROW.load(Ordering::Relaxed));
+    let mut said: Option<std::time::Duration> = None;
     let mut looks = 0u32;
     let mut waited = false;
     loop {
         RECHECK.store(false, Ordering::SeqCst);
         drain_held(None);
         if lock(&queue(presenting).held).is_empty() {
-            TIMEOUTS_IN_A_ROW.store(0, Ordering::Relaxed);
             break;
         }
-        if began.elapsed() >= limit {
-            let ran_out = PRESENT_SYNC[PS_TIMEOUTS].fetch_add(1, Ordering::Relaxed) + 1;
-            TIMEOUTS_IN_A_ROW.fetch_add(1, Ordering::Relaxed);
-            if ran_out <= 8 {
-                tracing::warn!(
-                    waited_ms = began.elapsed().as_millis() as u64,
-                    ran_out,
-                    held = ?held_report(),
-                    "queues: a present waited for the waits of its queue and they were not met; the queue runs on past them (VICTYX_PRESENT_WAIT)"
-                );
+        let elapsed = began.elapsed();
+        if present_warn_due(elapsed, said) {
+            if said.is_none() {
+                PRESENT_SYNC[PS_TIMEOUTS].fetch_add(1, Ordering::Relaxed);
             }
-            break;
+            said = Some(elapsed);
+            tracing::warn!(
+                waited_ms = elapsed.as_millis() as u64,
+                held = ?held_report(),
+                "queues: a present is still waiting for the waits of its queue, and goes on waiting (VICTYX_PRESENT_WAIT; 0 runs the queue past them)"
+            );
         }
         if !waited {
             waited = true;
@@ -1591,12 +1585,13 @@ mod tests {
     const SRGB: u32 = 0; // DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
 
     #[test]
-    fn a_present_waits_long_until_its_waits_ran_out_in_a_row() {
-        let long = present_wait_limit(0);
-        assert_eq!(long, std::time::Duration::from_secs(2));
-        assert_eq!(present_wait_limit(PRESENT_TIMEOUTS_IN_A_ROW - 1), long);
-        assert!(present_wait_limit(PRESENT_TIMEOUTS_IN_A_ROW) < long);
-        assert!(present_wait_limit(u64::MAX) < long);
+    fn a_long_present_wait_is_said_at_2_s_and_at_each_doubling() {
+        let s = std::time::Duration::from_secs;
+        assert!(!present_warn_due(std::time::Duration::from_millis(1999), None));
+        assert!(present_warn_due(s(2), None));
+        assert!(!present_warn_due(s(3), Some(s(2))));
+        assert!(present_warn_due(s(4), Some(s(2))));
+        assert!(present_warn_due(s(9), Some(s(4))));
     }
 
     fn plane(colour_space: u32, resource: &This) -> Plane {
