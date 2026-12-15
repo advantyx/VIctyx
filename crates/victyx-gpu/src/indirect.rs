@@ -334,6 +334,15 @@ fn clamp() -> Option<&'static Clamp> {
         .as_ref()
 }
 
+/// Makes the clamp ahead of the first indirect execution ([`clamp`]), on a thread the host's
+/// start begins: it waits for the host, then compiles.
+pub(crate) fn warm() {
+    let made = std::time::Instant::now();
+    if clamp().is_some() {
+        tracing::info!(ms = made.elapsed().as_millis() as u64, "indirect execution: argument clamp made ahead");
+    }
+}
+
 /// The clamp's pipeline: one of our own that any run can make, for what
 /// the host says of itself in a pipeline's cached blob
 /// (`crate::pipeline::blobs`).
