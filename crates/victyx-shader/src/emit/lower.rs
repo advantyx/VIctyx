@@ -9952,6 +9952,24 @@ impl<'a> Lower<'a> {
         self.s.m.select(c, keep, r, t)
     }
 
+    /// Native 1-op DXIL `Ibfe` (51) / `Ubfe` (52) for a dynamic `s_bfe` (`VICTYX_NATIVE_BFE`;
+    /// jaxe, from upstream larp #5516): the host's own bit-field extract, where the width is
+    /// under 32. For a width of 32 or more the native op's answer differs from the console's
+    /// (the console's field is the whole word), so the caller takes a plain shift for
+    /// those. The op takes the width and the offset mod 32, as the console's `s_bfe` takes
+    /// the offset (`src1[4:0]`); a width of 0 gives 0 in both.
+    fn bfe_op(&mut self, a: V, off: V, width: V, signed: bool) -> V {
+        let op = if signed { 51 } else { 52 };
+        self.s.op(
+            self.cur,
+            "tertiary.i32",
+            Attr::ReadNone,
+            self.s.t.i32,
+            op,
+            &[width, off, a],
+        )
+    }
+
     /// Whether an f32 value is NaN, tested in integer arithmetic so host
     /// drivers (such as NVIDIA) do not fold `fcmp uno` away under fast-math.
     fn is_nan_f32(&mut self, f: V) -> V {
@@ -13562,10 +13580,55 @@ impl<'a> Lower<'a> {
             "s_bfe_u32" | "s_bfe_i32" => {
                 // src1: offset in bits 0-4, width in bits 16-22.
                 let (a, b) = (src32(self, 0)?, src32(self, 1)?);
-                let (k16, k127) = (self.s.m.i32(16), self.s.m.i32(0x7F));
-                let w = self.s.m.bin(c, Bin::LShr, b, k16);
-                let w = self.s.m.bin(c, Bin::And, w, k127);
-                (self.bfe(a, b, w, name == "s_bfe_i32"), None)
+                let signed = name == "s_bfe_i32";
+                let r = if !super::native_bfe() {
+                    let (k16, k127) = (self.s.m.i32(16), self.s.m.i32(0x7F));
+                    let w = self.s.m.bin(c, Bin::LShr, b, k16);
+                    let w = self.s.m.bin(c, Bin::And, w, k127);
+                    self.bfe(a, b, w, signed)
+                } else if let Some((_, bk)) = self.s.m.int_k(b) {
+                    // A constant src1: the offset and the width are known.
+                    let ok = (bk as u32) & 31;
+                    let wk = ((bk as u32) >> 16) & 0x7F;
+                    if wk == 0 {
+                        self.s.m.i32(0)
+                    } else if ok == 0 && wk >= 32 {
+                        a
+                    } else if ok + wk >= 32 {
+                        // (the field runs to the top bit: the shift does it, and the
+                        // arithmetic one extends the sign from bit 31)
+                        let sh = self.s.m.i32(ok);
+                        self.s.m.bin(c, if signed { Bin::AShr } else { Bin::LShr }, a, sh)
+                    } else {
+                        let (wv, ov) = (self.s.m.i32(wk), self.s.m.i32(ok));
+                        self.s.op(
+                            c,
+                            "tertiary.i32",
+                            Attr::ReadNone,
+                            self.s.t.i32,
+                            if signed { 51 } else { 52 },
+                            &[wv, ov, a],
+                        )
+                    }
+                } else {
+                    let (k16, k127, k31, k32) = (
+                        self.s.m.i32(16),
+                        self.s.m.i32(0x7F),
+                        self.s.m.i32(31),
+                        self.s.m.i32(32),
+                    );
+                    let w = self.s.m.bin(c, Bin::LShr, b, k16);
+                    let w = self.s.m.bin(c, Bin::And, w, k127);
+                    // The native op takes its width mod 32, so a width of 32 or more is
+                    // the console's whole word: a plain shift for those, the native op
+                    // for the narrower fields.
+                    let full = self.s.m.cmp(c, pred::IUGE, w, k32);
+                    let off = self.s.m.bin(c, Bin::And, b, k31);
+                    let all = self.s.m.bin(c, if signed { Bin::AShr } else { Bin::LShr }, a, off);
+                    let part = self.bfe_op(a, b, w, signed);
+                    self.s.m.select(c, full, all, part)
+                };
+                (r, None)
             }
             "s_and_b32" | "s_or_b32" | "s_xor_b32" | "s_andn2_b32" | "s_orn2_b32"
             | "s_nand_b32" | "s_nor_b32" | "s_xnor_b32" => {

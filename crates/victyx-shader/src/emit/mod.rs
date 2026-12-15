@@ -279,6 +279,19 @@ pub fn uniform_loads() -> bool {
     *ON.get_or_init(|| windows_switch("VICTYX_UNIFORM_LOADS"))
 }
 
+/// `VICTYX_NATIVE_BFE`: a bit-field extract with a width and offset only known at run time
+/// (`s_bfe_u32` / `s_bfe_i32`) is the card's own one-op `Ubfe` / `Ibfe` where the width is
+/// under 32, instead of some twelve shift, mask and select operations; a width of 32 or more
+/// (the console's field is then the whole word, the native op's is not) and a constant
+/// field that runs to the top bit are a plain shift, and a constant field under 32 bits the
+/// native op at once. Exact. On by default on every host, `0` gives the old form. Part of the
+/// translation: the shader cache keys on it ([`crate::SWITCHES`]). Ported from jaxe
+/// (MrEikka), which had it from upstream larp #5516.
+pub fn native_bfe() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| victyx_core::switch::asked("VICTYX_NATIVE_BFE").unwrap_or(true))
+}
+
 /// `VICTYX_NATIVE_HALF`: the console's 16-bit float results are narrowed by the card's own
 /// conversion (`fptrunc` to a native `half`, SM 6.2 16-bit types) instead of on the bits,
 /// some 45 integer instructions a result. The console's packed 16-bit math is done in f32 and

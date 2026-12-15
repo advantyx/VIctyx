@@ -52,7 +52,7 @@ Written anew for VIctyx unless the source file says it is ported:
 - **sov87/larp-weather-fix** and **lowbit/ps5-gta6-weather:** the weather fix ([weather.md](weather.md)).
 - **nogueiraaaabb/aura** and **ka1qux/clancy-larp:** memory budgets for 6 and 8 GB cards.
 - **MrEikka/jaxe:** the first Intel XeSS frame generation in a layer for this game.
-- **MrEikka/jaxe** and **cool_fox:** compute programs' buffer and texture reads at one address for the whole wave kept in scalar registers (cool_fox's idea, jaxe's version).
+- **MrEikka/jaxe** and **cool_fox:** compute programs' buffer and texture reads at one address for the whole wave kept in scalar registers (cool_fox's idea, jaxe's version), and the card's own bit-field extract for a field set at run time.
 - **egemego (larpcity/larp):** shader constants bound directly, not looked up through descriptor lists.
 - **Androtim/MiniXS:** when a rebuilt ray tracing structure takes its slots, and the bounds of directly bound constants.
 - **SASKOMANDO (SAS CNF LARP LAUNCHER) and moistman7:** the limit on fast camera turns that shortens motion vectors.
