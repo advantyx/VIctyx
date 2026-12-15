@@ -178,6 +178,27 @@ const RUNTIME_ONLY: &[&str] = &[
     "VICTYX_PIPELINE_WAIT_ALL",
     "VICTYX_PRESENT_WAIT",
     "VICTYX_STRICT",
+    // Host-runtime fast-path optimizations and fence-wait detours (`perf_flags`):
+    // they alter host list scheduling, view mirroring, copy batching and heap
+    // table lookup caching, never a pipeline's description or translation.
+    "VICTYX_OPT_COPY_BATCH",
+    "VICTYX_OPT_VIEW_MIRROR",
+    "VICTYX_OPT_LIST_REUSE",
+    "VICTYX_OPT_RELEASE_HELD",
+    "VICTYX_OPT_FENCE_WAIT",
+    "VICTYX_FAST_HEAP_TABLES",
+    // Telemetry counters and periodic diagnostics (`shadow`, `sessionwatch`).
+    "VICTYX_OWNED_COPY_STATS",
+    "VICTYX_SESSION_WATCH",
+    // WDDM residency priority tagging (`residency`): only selects priority
+    // tiers on existing allocations; resource and PSO descriptions stay equal.
+    "VICTYX_RESIDENCY_PRIORITY",
+    "VICTYX_RESIDENCY_ALIAS_POOL",
+    // HLE working-set accounting (`xmem`) and movie-skip hooks (`bink`): never
+    // reach GPU pipeline creation or shader translation.
+    "VICTYX_TITLE_MEMORY",
+    "VICTYX_SKIP_INTRO",
+    "VICTYX_SKIP_BINK",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 2] = ["VICTYX_PRELOAD_", "VICTYX_LOG_"];
@@ -1220,12 +1241,44 @@ mod tests {
             ("VICTYX_COPY_MEMO", "1"),
             ("VICTYX_OPT_SKIP_UNTOUCHED_LISTS", "0"),
             ("VICTYX_OPT_SKIP_UNTOUCHED_LISTS", "1"),
+            ("VICTYX_OPT_COPY_BATCH", "0"),
+            ("VICTYX_OPT_COPY_BATCH", "1"),
+            ("VICTYX_OPT_VIEW_MIRROR", "0"),
+            ("VICTYX_OPT_VIEW_MIRROR", "1"),
+            ("VICTYX_OPT_LIST_REUSE", "0"),
+            ("VICTYX_OPT_LIST_REUSE", "1"),
+            ("VICTYX_OPT_RELEASE_HELD", "0"),
+            ("VICTYX_OPT_RELEASE_HELD", "1"),
+            ("VICTYX_OPT_FENCE_WAIT", "0"),
+            ("VICTYX_OPT_FENCE_WAIT", "1"),
+            ("VICTYX_FAST_HEAP_TABLES", "0"),
+            ("VICTYX_FAST_HEAP_TABLES", "1"),
+            ("VICTYX_OWNED_COPY_STATS", "0"),
+            ("VICTYX_OWNED_COPY_STATS", "1"),
+            ("VICTYX_SESSION_WATCH", "0"),
+            ("VICTYX_SESSION_WATCH", "1"),
+            ("VICTYX_RESIDENCY_PRIORITY", "0"),
+            ("VICTYX_RESIDENCY_PRIORITY", "1"),
+            ("VICTYX_RESIDENCY_ALIAS_POOL", "0"),
+            ("VICTYX_RESIDENCY_ALIAS_POOL", "1"),
+            ("VICTYX_TITLE_MEMORY", "process"),
+            ("VICTYX_TITLE_MEMORY", "title"),
+            ("VICTYX_SKIP_INTRO", "0"),
+            ("VICTYX_SKIP_INTRO", "1"),
+            ("VICTYX_SKIP_BINK", "0"),
+            ("VICTYX_SKIP_BINK", "all"),
         ] {
             let mut recording = base.clone();
             recording.env.extend(blob_env([(OsString::from(key), OsString::from(value))].into_iter()));
             let entries = decode(&bytes, &recording.identity())
                 .unwrap_or_else(|| panic!("{key} invalidated the manifest"));
             assert_eq!(entries.get(&name(1)), Some(&([4u8; SCOPE], name(2))));
+        }
+        // Boundary check: longer prefix-sharing names and description switches still invalidate.
+        for longer in ["VICTYX_OPT_COPY_BATCH_2", "VICTYX_SESSION_WATCH_2", "VICTYX_SKIP_INTRO_2", "VICTYX_SAFE_MODE"] {
+            let mut changed = base.clone();
+            changed.env.extend(blob_env([(OsString::from(longer), OsString::from("1"))].into_iter()));
+            assert!(decode(&bytes, &changed.identity()).is_none(), "{longer} should change the identity");
         }
     }
 

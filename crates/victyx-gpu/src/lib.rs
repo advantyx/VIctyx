@@ -183,6 +183,7 @@ mod watchindex;
 mod sessionlog;
 pub mod wcheap;
 pub mod wcdemand;
+mod work_queue;
 #[cfg(feature = "diagnostics")]
 mod writers;
 

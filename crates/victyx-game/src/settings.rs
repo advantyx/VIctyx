@@ -440,7 +440,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "upscaler_mode",
         page: Page::Picture,
         label: "Upscaler mode",
-        about: "Render size while DLSS, FSR or DittoSR upscales, each side as a part of the output's: native 1 (anti-aliasing alone), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, to the nearest multiple of 16 pixels. auto (VIctyx): the engine finds the size itself, starting at performance: a size down when the frame cap is missed with the card busy, a size up when the cap is held with room for it; each change is a short hitch, and after a few it stays.",
+        about: "Render size while DLSS, FSR or DittoSR upscales, each side as a part of the output's: native 1 (anti-aliasing alone, the output size), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, to the nearest multiple of 16 pixels. auto (VIctyx): the engine finds the size itself, starting at performance: a size down when the frame cap is missed with the card busy, a size up when the cap is held with room for it; each change is a short hitch, and after a few it stays.",
         target: Target::UpscalerScale,
         choices: &[
             c("auto", 0.0),

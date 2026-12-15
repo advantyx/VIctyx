@@ -166,7 +166,7 @@ Find the `+0x...` address below.
 ### `+0x2279daa` — Minutes into play, at a scripted scene
 
 - **Seen on:** cards with 6 and 8 GB and a low streaming budget.
-- **Cause:** the game waits for data while its streaming memory is full, and gives up. This happens when the streaming budget is far below what the game is made for: just under 4000 MB with Series S and 6000 MB with Series X. On cards under 10 GB, VIctyx lowers it to about a third of the card by itself. There is no real fix yet.
+- **Cause:** the game waits for data while its streaming memory is full, and gives up. This happens when the streaming budget is far below what the game is made for: just under 4000 MB with Series S and 6000 MB with Series X. On cards under 10 GB, VIctyx lowers it by itself to the card's memory less 4 GB, but not below 2400 MB. There is no real fix yet.
 - **What helps:**
   1. Set **Streaming budget** under **Advanced** to 0 (automatic). Never set it lower than the automatic value, which the log names: `streamed memory: the title's pool budget lowered from N MB to M MB`.
   2. Use the Series S profile and a lower **Texture quality** instead.

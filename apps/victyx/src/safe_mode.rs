@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crate::Console;
+use crate::fgtools::{OptiScaler, Route};
 
 /// One environment variable Safe Mode sets, its value and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +52,52 @@ pub struct Plan {
     pub left_alone: Vec<(&'static str, &'static str)>,
     /// The command line's choices, for the banner's "the command line's".
     pub given: Given,
+    /// OptiScaler beside `victyx-engine.exe`, which Safe Mode cannot turn off
+    /// ([`Plan::with_optiscaler`]).
+    pub optiscaler: Option<OptiScalerBeside>,
+}
+
+/// OptiScaler installed beside `victyx-engine.exe` under a Windows DLL's name
+/// (`dxgi.dll`, ...). Windows loads a DLL of that name from the
+/// executable's folder, at start or when victyx first uses it, so no
+/// variable Safe Mode sets keeps it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptiScalerBeside {
+    /// The file name it is installed under.
+    pub file: String,
+    /// `FGInput` and `FGOutput` where `OptiScaler.ini` has it generate
+    /// frames by itself ([`Route::ItsOwn`]): Safe Mode's frame generation
+    /// off is victyx's, and does not reach that.
+    pub own_frame_generation: Option<(String, String)>,
+}
+
+impl OptiScalerBeside {
+    /// OptiScaler at `dll`, with its `OptiScaler.ini` if one was read.
+    /// `None` under OptiScaler's own name (`OptiScaler.dll`,
+    /// `OptiScaler.asi`): Windows does not load that by itself, and mods
+    /// are off in Safe Mode.
+    pub fn of(dll: &Path, ini: Option<&OptiScaler>) -> Option<Self> {
+        let file = dll.file_name()?.to_string_lossy().into_owned();
+        if file.to_ascii_lowercase().starts_with("optiscaler.") {
+            return None;
+        }
+        let own_frame_generation = ini
+            .filter(|ini| ini.route() == Route::ItsOwn)
+            .and_then(|ini| Some((ini.input.clone()?, ini.output.clone()?)));
+        Some(Self {
+            file,
+            own_frame_generation,
+        })
+    }
+}
+
+impl Plan {
+    /// Says OptiScaler is beside `victyx-engine.exe` (`beside`), so the banner names
+    /// it among what Safe Mode leaves alone.
+    pub fn with_optiscaler(mut self, beside: Option<OptiScalerBeside>) -> Self {
+        self.optiscaler = beside;
+        self
+    }
 }
 
 /// `VICTYX_SAFE_MODE` and `VICTYX_SAFE_STRICT` as booleans: `1`, `true`, `on`
@@ -78,9 +125,14 @@ fn is_on(value: Option<&str>) -> bool {
     })
 }
 
-/// The folder Safe Mode keeps compiled pipelines in, beside the normal
-/// one: a cache left over from a non-safe run (or a corrupt one) is not
-/// read.
+/// The variable that points victyx at another pipeline cache.
+const PIPELINE_CACHE_VAR: &str = "VICTYX_PIPELINE_CACHE_DIR";
+/// The variable that controls reading and writing the pipeline warm manifest.
+const WARM_MANIFEST_VAR: &str = "VICTYX_WARM_MANIFEST";
+
+/// The folder Safe Mode asked for keeps compiled pipelines in, beside the
+/// normal one: a cache left over from a non-safe run (or a corrupt one) is
+/// not read.
 pub fn pipelines_dir(cache_dir: &Path) -> PathBuf {
     cache_dir.join("safe-pipelines")
 }
@@ -290,6 +342,7 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             overrides: Vec::new(),
             left_alone: Vec::new(),
             given,
+                optiscaler: None,
         };
     }
 
@@ -320,7 +373,7 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
             why: "windowed, so a swap-chain or fullscreen mode is not the cause",
         },
         Override {
-            var: "VICTYX_PIPELINE_CACHE_DIR",
+            var: PIPELINE_CACHE_VAR,
             value: pipelines_dir(cache_dir).to_string_lossy().into_owned(),
             why: "a separate pipeline cache; stale or corrupt normal caches are not read",
         },
@@ -359,6 +412,7 @@ pub fn plan(safe: bool, strict: bool, cache_dir: &Path, given: Given) -> Plan {
         overrides,
         left_alone,
         given,
+        optiscaler: None,
     }
 }
 
@@ -433,6 +487,21 @@ pub fn banner(plan: &Plan) -> String {
     }
     for (var, why) in &plan.left_alone {
         text.push_str(&format!("  {:<32}  not changed: {why}\n", var));
+    }
+    if let Some(opti) = &plan.optiscaler {
+        let file = &opti.file;
+        let label = format!("{file} (OptiScaler)");
+        text.push_str(&format!(
+            "  {label:<32}  not changed: Windows loads a DLL of this name from victyx-engine.exe's folder; Safe Mode cannot keep it out. \
+             Rename {file} (e.g. to {file}.off) to start without OptiScaler\n"
+        ));
+        if let Some((input, output)) = &opti.own_frame_generation {
+            text.push_str(&format!(
+                "  {:<32}  not changed: on in OptiScaler.ini (FGInput={input}, FGOutput={output}); \
+                 it generates frames whatever VICTYX_FRAME_GENERATION says\n",
+                "OptiScaler frame generation"
+            ));
+        }
     }
     text
 }
@@ -597,6 +666,65 @@ mod tests {
         assert!(text.contains("3000 MB (the command line's)"), "{text}");
         assert!(text.contains("5000 MB (the command line's)"), "{text}");
         assert!(text.contains("Series X (the command line's)"), "{text}");
+    }
+
+    fn beside(name: &str) -> PathBuf {
+        Path::new("VIctyx").join("bin").join(name)
+    }
+
+    #[test]
+    fn optiscaler_beside_victyx_is_named_with_how_to_start_without_it() {
+        let without = banner(&safe_plan());
+        assert!(!without.contains("OptiScaler"), "{without}");
+        // Off, or answering for victyx's own frame generation (off in Safe
+        // Mode): the DLL is named, no frame generation of its own.
+        for ini in [
+            None,
+            Some("[FrameGen]\nEnabled=false\nFGInput=upscaler\nFGOutput=fsrfg\n"),
+            Some("[FrameGen]\nEnabled=true\nFGInput=dlssg\nFGOutput=xefg\n"),
+        ] {
+            let ini = ini.map(crate::fgtools::parse_ini);
+            let found = OptiScalerBeside::of(&beside("dxgi.dll"), ini.as_ref());
+            assert_eq!(
+                found.as_ref().map(|o| o.own_frame_generation.is_some()),
+                Some(false),
+                "{ini:?}"
+            );
+            let text = banner(&safe_plan().with_optiscaler(found));
+            assert!(text.contains("dxgi.dll (OptiScaler)"), "{text}");
+            assert!(text.contains("not changed: Windows loads"), "{text}");
+            assert!(text.contains("Safe Mode cannot keep it out"), "{text}");
+            assert!(text.contains("Rename dxgi.dll"), "{text}");
+            assert!(!text.contains("OptiScaler frame generation"), "{text}");
+        }
+        // Generating by itself: also said, with what its file says.
+        let ini = crate::fgtools::parse_ini(
+            "[FrameGen]\nEnabled=true\nFGInput=upscaler\nFGOutput=fsrfg\n",
+        );
+        let found = OptiScalerBeside::of(&beside("dxgi.dll"), Some(&ini));
+        assert_eq!(
+            found.as_ref().and_then(|o| o.own_frame_generation.clone()),
+            Some(("upscaler".to_owned(), "fsrfg".to_owned()))
+        );
+        let text = banner(&safe_plan().with_optiscaler(found));
+        assert!(text.contains("dxgi.dll (OptiScaler)"), "{text}");
+        assert!(text.contains("OptiScaler frame generation"), "{text}");
+        assert!(text.contains("FGInput=upscaler, FGOutput=fsrfg"), "{text}");
+    }
+
+    #[test]
+    fn optiscaler_under_its_own_name_or_outside_safe_mode_adds_nothing() {
+        assert_eq!(OptiScalerBeside::of(&beside("OptiScaler.dll"), None), None);
+        assert_eq!(OptiScalerBeside::of(&beside("optiscaler.asi"), None), None);
+        // Another Windows DLL name is said as it is installed.
+        assert_eq!(
+            OptiScalerBeside::of(&beside("winmm.dll"), None).map(|o| o.file),
+            Some("winmm.dll".to_owned())
+        );
+        let found = OptiScalerBeside::of(&beside("dxgi.dll"), None);
+        assert!(found.is_some());
+        let not_safe = plan(false, false, &cache(), Given::default()).with_optiscaler(found);
+        assert_eq!(banner(&not_safe), "");
     }
 
     #[test]

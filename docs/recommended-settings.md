@@ -59,7 +59,7 @@ Rows that are the same for every class:
 
 ### Never proposed
 
-- **A streaming budget of your own.** On 8 GB cards the players' values run from 2000 to 4500 MB and contradict each other. Too high fills the card and the frame rate collapses; too low starves streaming (stuck menus, roads and faces missing, crashes). At default, a card under 10 GB gets a third of its memory, but at least 2400 MB; larger cards keep the game's own budget.
+- **A streaming budget of your own.** On 8 GB cards the players' values run from 2000 to 4500 MB and contradict each other. Too high fills the card and the frame rate collapses; too low starves streaming (stuck menus, roads and faces missing, crashes). At default, a card under 10 GB gets its memory less 4 GB, but at least 2400 MB (2800 MB on an 8 GB card); larger cards keep the game's own budget.
 - **OptiScaler on Radeon.** Players report lost-device crashes right after loading, and black flicker when it runs beside VIctyx's own frame generation. VIctyx mentions it as a warning only.
 - **OptiScaler, Lossless Scaling, DLSS presets forced from outside.** Not shipped with VIctyx, so never part of a proposal.
 - **Series X or 4K on 12 GB or less**, **ultra-performance upscaling** (blue shoreline artifacts reported), **1 screen-space sample** (blocky sun shadows reported).
