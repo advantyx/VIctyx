@@ -989,7 +989,7 @@ namespace VIctyx
             st["Stream"] = (int)Number(stream, 65536, true);
             st["Card"] = (int)Number(card, 65536, true);
             st["More"] = more.Text; st["Game"] = GameDir(); st["Saves"] = savesBox.Text.Trim(); st["Data"] = dataBox.Text.Trim();
-            st["Preset"] = CurrentPreset(); st["UpscalerAsked"] = upscalerAsked;
+            st["Preset"] = CurrentPreset(); st["UpscalerAsked"] = upscalerAsked; st["VersionsAsked"] = versionsAsked;
             foreach (var kv in picks) st[kv.Key] = kv.Value.SelectedIndex;
             foreach (var kv in checks) st[kv.Key] = kv.Value.IsChecked == true;
             var dir = System.IO.Path.GetDirectoryName(stateFile);
@@ -1030,6 +1030,7 @@ namespace VIctyx
             if (str("Saves") != null) savesBox.Text = str("Saves");
             if (str("Data") != null) dataBox.Text = str("Data");
             upscalerAsked = str("UpscalerAsked") == "True";
+            versionsAsked = str("VersionsAsked") == "True";
             var preset = str("Preset");
             return preset != null && presetButtons.ContainsKey(preset) ? preset : "Custom";
         }

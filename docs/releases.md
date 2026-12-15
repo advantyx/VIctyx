@@ -29,6 +29,10 @@ is on, **Install updates automatically** is off until you turn it on. Two kinds 
 | Stable releases | Tested longest. Numbered by beta: "Beta 0.2" |
 | Experimental builds | "Experimental 0.2.1" is the first one made after Beta 0.2. Made when a change has been measured to help, marked "Pre-release" on GitHub. New work sooner, and maybe new problems |
 
+The setup has an **Experimental builds** switch, off unless you turn it on. An install made without it (from the zip, or
+before the switch existed) asks the same question once, on the launcher's next start. Either answer can be changed on the
+**Updates** tab at any time.
+
 Going from a stable release to an experimental build keeps the stable one in `bin\kept`, and **Go back** on the same tab puts it
 back without a download. A download is installed only if its size and SHA-256 are the ones GitHub gives for it.
 

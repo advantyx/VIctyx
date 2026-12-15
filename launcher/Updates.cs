@@ -291,10 +291,43 @@ namespace VIctyx
             catch (Exception e) { updateText = Wrong(e); }
         }
 
+        // Experimental builds or not, asked once: the setup's switch where this copy was installed by a setup that had
+        // it, else a question at the first start of a launcher that has it (a copy installed before it was asked).
+        // Stable releases come out rarely, so without the question many players would never see newer work.
+        bool versionsAsked;
+
+        void VersionsOnce()
+        {
+            if (versionsAsked || opts.ContainsKey("picture") || opts.ContainsKey("print") || opts.ContainsKey("go")) return;
+            var file = Path.Combine(root, Setup.VersionsFile);
+            string fromSetup = null;
+            try { if (File.Exists(file)) { fromSetup = File.ReadAllText(file).Trim(); File.Delete(file); } } catch (Exception) { }
+            bool experimental;
+            if (fromSetup == "experimental" || fromSetup == "stable") experimental = fromSetup == "experimental";
+            else
+            {
+                var answer = MessageBox.Show(window,
+                    "VIctyx has two kinds of updates.\n\n" +
+                    "Stable releases are tested longest and come out every few weeks.\n" +
+                    "Experimental builds bring speed-ups and fixes sooner, often several times a week, and are tested for less time.\n\n" +
+                    "Get experimental builds as well? You can change this under Updates, and go back to the stable version there at any time.",
+                    "VIctyx updates", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
+                experimental = answer == MessageBoxResult.Yes;
+            }
+            versionsAsked = true;
+            // (Set quietly: the look for updates that follows in UpdatesBegin uses it.)
+            loading = true;
+            picks["Versions"].SelectedIndex = experimental ? 1 : 0;
+            loading = false;
+            try { SaveState(); } catch (Exception) { }
+            UpdatesShow();
+        }
+
         // At the launcher's start: what the last update left is taken away, and a new version looked for unless that is off.
         void UpdatesBegin()
         {
             if (own == null) return;
+            VersionsOnce();
             var left = Path.Combine(root, ".update");
             ThreadPool.QueueUserWorkItem(delegate
             {

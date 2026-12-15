@@ -10,6 +10,7 @@
 //
 // Command line (for checks): --folder <folder>  --quiet 1 (no window)  --said <file> (the answer)
 //                            --shortcuts 0 (neither shortcuts nor the line in Windows' list)
+//                            --experimental 1 (experimental builds asked for; the switch of the window)
 //                            --picture <png> --show <ready|working|done> (draws the window)
 
 using System;
@@ -74,7 +75,7 @@ namespace VIctyx
             if (removing && Opt("folder") == "") return Elsewhere();
             if (Opt("quiet") == "1")
             {
-                var said = Try(() => { if (removing) Remove(Opt("folder")); else Install(Opt("folder"), true, x => { }); });
+                var said = Try(() => { if (removing) Remove(Opt("folder")); else Install(Opt("folder"), true, Opt("experimental") == "1", x => { }); });
                 if (Opt("said") != "") File.WriteAllText(Opt("said"), said == "" ? "done" : said);
                 return said == "" ? 0 : 1;
             }
@@ -228,7 +229,16 @@ namespace VIctyx
             try { using (var p = Process.GetProcessById(id)) p.WaitForExit(30000); } catch (ArgumentException) { }
         }
 
-        void Install(string chosen, bool desktop, Action<double> progress)
+        // The setup's answer to "Experimental builds", for the launcher's first start (Updates.cs, `VersionsFromSetup`).
+        // Not in the release's list of files: an update leaves it, and the launcher deletes it once read.
+        internal const string VersionsFile = @"bin\versions-from-setup.txt";
+
+        static void Versions(string root, bool experimental)
+        {
+            File.WriteAllText(IOPath.Combine(root, VersionsFile), experimental ? "experimental" : "stable");
+        }
+
+        void Install(string chosen, bool desktop, bool experimental, Action<double> progress)
         {
             if (updating) Await();
             var root = Place(chosen);
@@ -295,6 +305,7 @@ namespace VIctyx
                 // (An update changes no shortcuts, and a copy from the zip has no line in Windows' list.)
                 if (updating) { if (Known().Equals(root, StringComparison.OrdinalIgnoreCase)) using (var k = Registry.CurrentUser.CreateSubKey(AppKey)) k.SetValue("DisplayVersion", (ReleaseCard.In(root) ?? new ReleaseCard { Name = Opt("name") }).Name); }
                 else if (Opt("shortcuts") != "0") Register(root, size, desktop);
+                if (!updating) Versions(root, experimental);
                 installed = root;
                 progress(1);
             }
@@ -307,6 +318,7 @@ namespace VIctyx
             NothingRuns(root);
             NothingHeld(root);
             TakeAway(root, false);
+            Delete(IOPath.Combine(root, VersionsFile));
             // The add-ons the launcher fetched. (truekeys' files in the game folder are not touched.)
             foreach (var name in new[] { "dlss", "fsr", "xess", "truekeys", "kept" })
             {
@@ -550,6 +562,7 @@ namespace VIctyx
             busy = true;
             var folder = removing ? Opt("folder") : Find<TextBox>("Folder").Text;
             var desktop = Find<CheckBox>("Desktop").IsChecked == true;
+            var experimental = Find<CheckBox>("Experimental").IsChecked == true;
             Working();
             var work = new Thread(() =>
             {
@@ -557,7 +570,7 @@ namespace VIctyx
                 var said = Try(() =>
                 {
                     if (removing) Remove(folder);
-                    else Install(folder, desktop, share =>
+                    else Install(folder, desktop, experimental, share =>
                     {
                         if ((int)(share * 200) == last) return;
                         last = (int)(share * 200);

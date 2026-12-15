@@ -28,6 +28,13 @@
             <CheckBox x:Name="Desktop" DockPanel.Dock="Right" Style="{DynamicResource Switch}" IsChecked="True"/>
             <TextBlock Text="Desktop shortcut" Foreground="{DynamicResource Text}" VerticalAlignment="Center"/>
           </DockPanel>
+          <DockPanel Margin="0,12,0,0">
+            <CheckBox x:Name="Experimental" DockPanel.Dock="Right" Style="{DynamicResource Switch}" IsChecked="False" VerticalAlignment="Center"/>
+            <StackPanel>
+              <TextBlock Text="Experimental builds" Foreground="{DynamicResource Text}"/>
+              <TextBlock Text="New speed-ups and fixes sooner, tested for less time. Changeable under Updates." Foreground="{DynamicResource Faint}" FontSize="12" TextWrapping="Wrap" Margin="0,3,16,0"/>
+            </StackPanel>
+          </DockPanel>
         </StackPanel>
         <Grid x:Name="Track" Height="6" Margin="0,30,0,0" Visibility="Collapsed">
           <Rectangle Fill="{DynamicResource Line}"/>
