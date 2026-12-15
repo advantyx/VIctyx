@@ -81,9 +81,133 @@ fn open_shader_replacements() -> Result<()> {
 /// `MIMALLOC_PURGE_DELAY` (1000 ms by default) has passed, and that expiry
 /// is checked while the allocator runs or collects, so idle time alone
 /// does not promise the memory back.
+///
+/// `VICTYX_ALLOCATOR=system` takes the system heap instead, and is the default on a PC with less
+/// than [`FRUGAL_BELOW_GB`] of memory: Mothercore 0.2.3 measured the same frame times with it
+/// (median 37.1 against 37.6 ms, p99 48.0 against 47.2, three runs each) and 0.7 to 1.0 GB less
+/// committed memory, which is what ran short on a 16 GB PC.
 #[cfg(not(feature = "diagnostics"))]
 #[global_allocator]
-static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static HEAP: Heap = Heap;
+
+/// The global allocator: mimalloc or the system heap ([`system_heap`]).
+#[cfg(not(feature = "diagnostics"))]
+struct Heap;
+
+/// 0 not decided yet, 1 mimalloc, 2 the system heap.
+#[cfg(not(feature = "diagnostics"))]
+static HEAP_CHOICE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Whether the system heap is the allocator. Decided once, at the first allocation (before any
+/// other thread runs), without allocating, and never changed: every block is freed by the
+/// allocator that gave it.
+#[cfg(not(feature = "diagnostics"))]
+#[inline]
+fn system_heap() -> bool {
+    use std::sync::atomic::Ordering;
+    match HEAP_CHOICE.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => {
+            let system = choose_system_heap();
+            HEAP_CHOICE.store(if system { 2 } else { 1 }, Ordering::Relaxed);
+            system
+        }
+    }
+}
+
+/// `VICTYX_ALLOCATOR` (`system` or `mimalloc`, any case), else the system heap below
+/// [`FRUGAL_BELOW_GB`] of memory. Reads into buffers on the stack: this runs inside the allocator.
+#[cfg(not(feature = "diagnostics"))]
+#[cold]
+fn choose_system_heap() -> bool {
+    #[cfg(windows)]
+    {
+        let mut name = [0u16; 17];
+        for (i, b) in b"VICTYX_ALLOCATOR".iter().enumerate() {
+            name[i] = u16::from(*b);
+        }
+        let mut value = [0u16; 16];
+        // SAFETY: a NUL-terminated name and a buffer of the length given.
+        let len = unsafe {
+            windows_sys::Win32::System::Environment::GetEnvironmentVariableW(name.as_ptr(), value.as_mut_ptr(), 16)
+        } as usize;
+        if let Some(asked) = value.get(..len).and_then(allocator_word) {
+            return asked;
+        }
+        let ram = ram_bytes();
+        ram != 0 && ram < FRUGAL_BELOW_GB << 30
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+/// `Some(true)` for `system`, `Some(false)` for `mimalloc` (any case, spaces around ignored).
+#[cfg(not(feature = "diagnostics"))]
+fn allocator_word(value: &[u16]) -> Option<bool> {
+    let space = |c: &u16| *c == u16::from(b' ') || *c == u16::from(b'\t');
+    let start = value.iter().position(|c| !space(c)).unwrap_or(value.len());
+    let end = value.iter().rposition(|c| !space(c)).map_or(start, |e| e + 1);
+    let word = &value[start..end.max(start)];
+    let is = |w: &[u8]| word.len() == w.len() && word.iter().zip(w).all(|(&c, &w)| c < 128 && (c as u8).to_ascii_lowercase() == w);
+    if is(b"system") {
+        Some(true)
+    } else if is(b"mimalloc") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// The PC's physical memory in bytes (0 if unknown), without allocating.
+#[cfg(all(windows, not(feature = "diagnostics")))]
+fn ram_bytes() -> u64 {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: a zeroed MEMORYSTATUSEX is valid; its length is set before the call.
+    let mut status: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a valid, sized structure.
+    if unsafe { GlobalMemoryStatusEx(&mut status) } == 0 { 0 } else { status.ullTotalPhys }
+}
+
+// SAFETY: each call goes whole to one allocator, the same for the process's life
+// ([`system_heap`]), which upholds `GlobalAlloc`'s contract itself.
+#[cfg(not(feature = "diagnostics"))]
+unsafe impl std::alloc::GlobalAlloc for Heap {
+    #[inline]
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        // SAFETY: as the caller's.
+        unsafe { if system_heap() { std::alloc::System.alloc(layout) } else { mimalloc::MiMalloc.alloc(layout) } }
+    }
+
+    #[inline]
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        // SAFETY: as the caller's.
+        unsafe {
+            if system_heap() { std::alloc::System.alloc_zeroed(layout) } else { mimalloc::MiMalloc.alloc_zeroed(layout) }
+        }
+    }
+
+    #[inline]
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        // SAFETY: as the caller's; given by the same allocator.
+        unsafe {
+            if system_heap() { std::alloc::System.dealloc(ptr, layout) } else { mimalloc::MiMalloc.dealloc(ptr, layout) }
+        }
+    }
+
+    #[inline]
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: as the caller's; given by the same allocator.
+        unsafe {
+            if system_heap() {
+                std::alloc::System.realloc(ptr, layout, new_size)
+            } else {
+                mimalloc::MiMalloc.realloc(ptr, layout, new_size)
+            }
+        }
+    }
+}
 
 /// `mi_option_purge_delay` and `mi_option_page_commit_on_demand` of mimalloc v3's `mi_option_e`
 /// (`mimalloc.h` of the pinned `libmimalloc-sys`; look again when that moves).
@@ -104,11 +228,20 @@ unsafe extern "C" {
 #[cfg(windows)]
 const FRUGAL_BELOW_GB: u64 = 24;
 
+/// The allocator in use, for the log.
+fn heap_name() -> &'static str {
+    #[cfg(not(feature = "diagnostics"))]
+    if system_heap() {
+        return "system";
+    }
+    "mimalloc"
+}
+
 /// On a PC with little memory: freed pages go back to the system after 200 ms, not 1000, and a
 /// page is committed when used. (Defaults only: mimalloc's own environment variables win.)
 #[cfg(windows)]
 fn allocator_for(ram_gb: u64) {
-    if ram_gb == 0 || ram_gb >= FRUGAL_BELOW_GB {
+    if ram_gb == 0 || ram_gb >= FRUGAL_BELOW_GB || heap_name() != "mimalloc" {
         return;
     }
     // SAFETY: writes mimalloc's table of options, at two entries it has.
@@ -381,6 +514,7 @@ fn main() -> Result<()> {
     }
     agility::choose();
     victyx_core::logging::init();
+    tracing::info!(heap = heap_name(), "start: allocator");
     // Before any window: the title's window, its work area and the swap chain in the monitor's own pixels.
     if std::env::var_os("VICTYX_DPI_AWARE").is_none() || victyx_core::switch::on("VICTYX_DPI_AWARE") {
         let set = dpi_aware();

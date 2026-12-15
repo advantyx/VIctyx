@@ -41,7 +41,13 @@ Written anew for VIctyx unless the source file says it is ported:
   shadow draws that wait for their shader.
 - **motherforge/mothercore** and **larpcity/larpcity-neo:** fewer locks and barriers where command lists and texture
   slots are made; objects and pipelines a command list already keeps found without a lock; and, by rick, the lists'
-  constants and indirect-argument buffers handed on to the next list instead of kept by each.
+  constants and indirect-argument buffers handed on to the next list instead of kept by each. From Mothercore 0.2.3, the system heap
+  for the engine's own memory on PCs with less than 24 GB.
+- **larp-on-arc** (Lima Stanier): game saves written on a thread of their own instead of the game's, constant views of
+  0 bytes made null views, and the sun shadow tracer's tile decided from the whole console wave.
+- **larp-amd-fix/larp-amd** (4.7.4): building windows that no longer flicker at night (by TheDragonClaw-dev, from
+  larpcity/larp pull request 5243).
+- **larpcity-neo:** a gamepad's state cleared when a reading is not a gamepad's.
 - **recompdev/tequila:** faster loads in shadow rays, and rules for CPUs with fast and slow cores.
 - **RicerBoy/DropItLikeItsHot:** the culling passes that must never be skipped, and buffers sent up again as one snapshot with their check.
 - **BosequiousBohai/Native-Runtime-AMD:** frames shown from a graphics queue of their own, lane masks simplified by the program's own branches, and the game

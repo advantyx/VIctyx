@@ -4630,6 +4630,17 @@ fn twin_uav(
 /// whole 256s, and at most the 64 KiB a shader can index. The host removes
 /// the device for a larger view, and the title's heap holds such sizes in
 /// slots it does not use.
+/// Whether a constant view of 0 bytes is made a null view (`VICTYX_EMPTY_CONSTANTS` unset or
+/// `null`: yes; `place`: a view of 0 bytes at its address, as before).
+fn empty_constants_null() -> bool {
+    static NULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NULL.get_or_init(|| {
+        let null = victyx_core::switch::word("VICTYX_EMPTY_CONSTANTS", &["null", "place"]) != Some("place");
+        tracing::info!(null, "constant views of 0 bytes: null views (VICTYX_EMPTY_CONSTANTS=place: as before)");
+        null
+    })
+}
+
 fn constant_bytes(size: u32) -> u32 {
     const LARGEST: u32 = 64 << 10;
     size.min(LARGEST).next_multiple_of(256)
@@ -4686,6 +4697,17 @@ fn make_with(
         made.map_err(|why| *failure = Some(why)).ok()
     };
     match view {
+        &View::Constant(_, 0) if empty_constants_null() => {
+            // A view of 0 bytes: a null view, which reads zero. Made as a view of 0 bytes at a real
+            // place instead (undefined on the host), a shader may read what lies there: the
+            // terrain's colour pass takes a clip plane from such a view, and clipped whole tiles
+            // out of the G-buffer on Intel Arc (black, flickering ground). After larponarc c727bf0.
+            let desc = D3D12_CONSTANT_BUFFER_VIEW_DESC::default();
+            // SAFETY: a slot of our heap; a zero location makes a null view.
+            unsafe { device.CreateConstantBufferView(Some(&desc), at) };
+            crate::shows::wrote(at, None, "null (a constant view of 0 bytes)");
+            Some((None, 0))
+        }
         &View::Constant(address, size) => {
             let shadow = find_in_list(address, u64::from(size))?;
             let gpu = shadow.gpu(address);

@@ -1984,7 +1984,15 @@ extern "system" fn gamepad_state(this: *const Reading, out: *mut PadState) -> bo
             unsafe { out.write(*state) };
             true
         }
-        _ => false,
+        _ => {
+            // Not a gamepad's reading: a caller that reads the state anyway finds no buttons
+            // or sticks held, never a pad's earlier state (after larpcity-neo ca703c7).
+            if !out.is_null() {
+                // SAFETY: checked non-null.
+                unsafe { out.write(PadState::default()) };
+            }
+            false
+        }
     }
 }
 /// Kinds our devices do not have: no count, no state.
