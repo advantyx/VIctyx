@@ -52,6 +52,54 @@ use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
 use crate::host::{HostList, host};
 use crate::watch::PAGE;
 
+pub(crate) mod cold_skip;
+
+/// Whether this refresh passes over unwritten chunks ([`cold_skip::mode`];
+/// with `alt`, on for 20 s, off for 20 s, each change logged).
+fn cold_skip_now() -> bool {
+    match cold_skip::mode() {
+        0 => false,
+        1 => true,
+        _ => {
+            static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+            let on = (EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs() / 20).is_multiple_of(2);
+            static LAST: AtomicU8 = AtomicU8::new(2);
+            if LAST.swap(u8::from(on), Ordering::Relaxed) != u8::from(on) {
+                tracing::info!(
+                    "refreshes (VICTYX_COLD_SKIP=alt) from now: {}",
+                    if on { "ON, unwritten chunks passed over" } else { "off, every page looked at" }
+                );
+            }
+            on
+        }
+    }
+}
+
+/// Pages of 64 KiB refreshes walked and passed over ([`cold_skip`]) since
+/// the last log line, and when that was (seconds from the first count).
+static COLD_SKIP: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Counts a refresh's pages walked (`looked`) and passed over (`passed`);
+/// every 30 s or more logs the share passed over.
+fn cold_skip_counted(looked: u64, passed: u64) {
+    static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+    COLD_SKIP[0].fetch_add(looked, Ordering::Relaxed);
+    COLD_SKIP[1].fetch_add(passed, Ordering::Relaxed);
+    let secs = EPOCH.get_or_init(std::time::Instant::now).elapsed().as_secs();
+    let last = COLD_SKIP[2].load(Ordering::Relaxed);
+    if secs < last + 30 || COLD_SKIP[2].compare_exchange(last, secs, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
+    let (looked, passed) = (COLD_SKIP[0].swap(0, Ordering::Relaxed), COLD_SKIP[1].swap(0, Ordering::Relaxed));
+    let span = (secs - last).max(1) as f64;
+    tracing::info!(
+        "refreshes (VICTYX_COLD_SKIP), {span:.0} s: {:.0} pages of 64 KiB a second looked at, {:.0} passed over ({:.1}% passed over)",
+        looked as f64 / span,
+        passed as f64 / span,
+        passed as f64 * 100.0 / (looked + passed).max(1) as f64
+    );
+}
+
 /// A title buffer's host copy.
 pub(crate) struct Shadow {
     pub(crate) buffer: ID3D12Resource,
@@ -66,6 +114,10 @@ pub(crate) struct Shadow {
     /// Per page of title memory from `start`'s on: the write-watch asking
     /// after which it was last copied (0: never).
     copied: Mutex<Vec<u64>>,
+    /// Per 2 MiB chunk the copy touches (from the chunk `start` is in): the
+    /// journal's mark for it plus one when a walk last left every page of
+    /// it fresh, 0 if none ([`cold_skip`]). Locked inside `copied`'s lock.
+    verified: Mutex<Vec<u64>>,
     /// Whether the memory is write-watched: unknown, yes, no.
     watched: AtomicU8,
     /// Ranges shaders of a submission not yet copied back may be writing:
@@ -2416,6 +2468,11 @@ impl Shadow {
             start,
             len,
             copied: Mutex::new(vec![0; pages as usize]),
+            verified: Mutex::new(vec![
+                0;
+                ((start + len).div_ceil(PAGE as u64).div_ceil(cold_skip::CHUNK_PAGES as u64)
+                    - start / PAGE as u64 / cold_skip::CHUNK_PAGES as u64) as usize
+            ]),
             watched: AtomicU8::new(0),
             pending: Mutex::default(),
             flights: Mutex::default(),
@@ -3566,7 +3623,9 @@ impl Shadow {
                     crate::regions::asked(from, us);
                     crate::askwhy::asked(from, to, us);
                 }
-                Some(self.copy_stale(from, to, now, &written))
+                // Read after `written`: see `cold_skip::verified_at`.
+                let chunk_marks = cold_skip_now().then(|| crate::watch::chunk_marks_for(from / PAGE, (to - 1) / PAGE));
+                Some(self.copy_stale(from, to, now, &written, chunk_marks.as_deref()))
             });
             if let Some(copied) = copied_opt {
                 #[cfg(feature = "diagnostics")]
@@ -3595,38 +3654,84 @@ impl Shadow {
 
     /// Copies the pages of `[from, to)` written after their last copy
     /// (`written`: last writes by page, in page order; `now`: this
-    /// asking), whole pages within the buffer.
-    fn copy_stale(&self, from: usize, to: usize, now: u64, written: &[(usize, u64)]) -> usize {
+    /// asking), whole pages within the buffer. `chunk_marks`
+    /// ([`crate::watch::chunk_marks_for`]; `None`: look at every page): a
+    /// 2 MiB chunk the range holds whole that a walk left fresh, and
+    /// nothing was noted written in since, is passed over
+    /// ([`cold_skip`]).
+    fn copy_stale(
+        &self,
+        from: usize,
+        to: usize,
+        now: u64,
+        written: &[(usize, u64)],
+        chunk_marks: Option<&[(usize, u64)]>,
+    ) -> usize {
         let base = self.start as usize / PAGE;
+        let chunk_pages = cold_skip::CHUNK_PAGES;
+        let base_chunk = base / chunk_pages;
         let mut copied = self.copied.lock().unwrap_or_else(|e| e.into_inner());
+        let mut verified = self.verified.lock().unwrap_or_else(|e| e.into_inner());
         let mut writes = written.iter().peekable();
-        let (mut bytes, mut run) = (0, None);
+        let mut marks = chunk_marks.unwrap_or_default().iter().peekable();
+        let (mut bytes, mut run): (usize, Option<usize>) = (0, None);
         let last = (to - 1) / PAGE;
-        for page in from / PAGE..=last {
-            let write = match writes.peek() {
-                Some(&&(p, w)) if p == page => {
-                    writes.next();
-                    w
+        let mut page = from / PAGE;
+        while page <= last {
+            let chunk = page / chunk_pages;
+            let chunk_end = ((chunk + 1) * chunk_pages).min(last + 1);
+            // Only a chunk wholly inside [from, to) is passed over or
+            // recorded: a partial chunk's pages outside the range were not
+            // looked at. With no marks nothing is, either.
+            let whole = chunk_marks.is_some() && chunk * chunk_pages * PAGE >= from && (chunk + 1) * chunk_pages * PAGE <= to;
+            let chunk_mark = if whole { cold_skip::mark_of(&mut marks, chunk) } else { 0 };
+            if cold_skip::passes(whole, verified[chunk - base_chunk], chunk_mark) {
+                // Nothing written in this chunk since it was left fresh.
+                cold_skip_counted(0, chunk_pages as u64);
+                // The run ends where the chunk starts.
+                if let Some(first) = run.take() {
+                    bytes += self.copy((first * PAGE).max(from), (chunk * chunk_pages * PAGE).min(to));
                 }
-                _ => 0,
-            };
-            let at = &mut copied[page - base];
-            if *at == 0 || write > *at {
-                #[cfg(feature = "diagnostics")]
-                {
-                    let (x, y) = ((page * PAGE).max(from), ((page + 1) * PAGE).min(to));
-                    crate::regions::why(x, y, if *at == 0 { crate::regions::Why::First } else { crate::regions::Why::Written });
-                    crate::askwhy::said(y - x);
+                page = chunk_end;
+                continue;
+            }
+            let mut all_fresh = whole;
+            for page in page..chunk_end {
+                let write = match writes.peek() {
+                    Some(&&(p, w)) if p == page => {
+                        writes.next();
+                        w
+                    }
+                    _ => 0,
+                };
+                let at = &mut copied[page - base];
+                if *at == 0 || write > *at {
+                    all_fresh = false;
+                    #[cfg(feature = "diagnostics")]
+                    {
+                        let (x, y) = ((page * PAGE).max(from), ((page + 1) * PAGE).min(to));
+                        crate::regions::why(x, y, if *at == 0 { crate::regions::Why::First } else { crate::regions::Why::Written });
+                        crate::askwhy::said(y - x);
+                    }
+                    // A page only partly in the range is copied in part: it
+                    // stays stale for the rest.
+                    let (start, end) = (self.start as usize, (self.start + self.len) as usize);
+                    if (page * PAGE).max(start) >= from && ((page + 1) * PAGE).min(end) <= to {
+                        *at = now;
+                    }
+                    run.get_or_insert(page);
+                } else if let Some(first) = run.take() {
+                    bytes += self.copy((first * PAGE).max(from), (page * PAGE).min(to));
                 }
-                // A page only partly in the range is copied in part: it
-                // stays stale for the rest.
-                let (start, end) = (self.start as usize, (self.start + self.len) as usize);
-                if (page * PAGE).max(start) >= from && ((page + 1) * PAGE).min(end) <= to {
-                    *at = now;
+            }
+            if chunk_marks.is_some() {
+                cold_skip_counted((chunk_end - page) as u64, 0);
+            }
+            page = chunk_end;
+            if all_fresh {
+                if let Some(record) = cold_skip::verified_at(chunk_mark, now) {
+                    verified[chunk - base_chunk] = record;
                 }
-                run.get_or_insert(page);
-            } else if let Some(first) = run.take() {
-                bytes += self.copy((first * PAGE).max(from), (page * PAGE).min(to));
             }
         }
         // Cut to the range: next to it shaders may be writing the copy.
