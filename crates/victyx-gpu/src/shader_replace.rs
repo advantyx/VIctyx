@@ -598,6 +598,23 @@ fn checkout_build_output(cwd: &Path) -> Option<PathBuf> {
     (cwd.join("Cargo.toml").is_file() && built.is_dir()).then_some(built)
 }
 
+/// Replacements no longer shipped, passed over by name where an older install still has their
+/// files (an update adds and overwrites files, it removes none). The seven ray-walking programs
+/// whose replacements were earlier outputs of the translator: its own ray queries (the sites
+/// table) took their place. With the replacements larp-amd's users had the device hang or fault
+/// at 3592426e3e9142d8 and b58eb3ca6ee46427 on RX 7000 and 9000 cards (its issues 1131, 1120,
+/// 1150; retired in its 4.7.4). Ours measured the same with them gone (4K, FSR Performance, ray
+/// tracing on: 54.07 fps against 53.94 over three laps; two boat rides each, no device loss).
+const RETIRED: [&str; 7] = [
+    "0873f80dd84a3c5c",
+    "32ed072b9f845048",
+    "3592426e3e9142d8",
+    "36f04a4ed0ad1d9b",
+    "b58eb3ca6ee46427",
+    "f22a76fcb967ee59",
+    "f607780aa8e502d0",
+];
+
 fn read(dir: &Path, expected: &str) -> Result<HashMap<(String, &'static str), File>, String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
@@ -619,7 +636,7 @@ fn read(dir: &Path, expected: &str) -> Result<HashMap<(String, &'static str), Fi
     }
     paths.retain(|path| {
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        !name.split_once('.').is_some_and(|(hash, _)| native.contains(hash))
+        !name.split_once('.').is_some_and(|(hash, _)| native.contains(hash) || RETIRED.contains(&hash))
     });
     paths.sort();
     // The names as this pass saw them, for the warning below (no second listing).
