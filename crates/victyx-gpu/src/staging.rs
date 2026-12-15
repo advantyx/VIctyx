@@ -696,6 +696,11 @@ pub(crate) struct PinnedWant {
 }
 
 impl PinnedWant {
+    /// Whether a fixed-size arena is wanted (not a dedicated buffer).
+    pub(crate) fn is_arena(&self) -> bool {
+        matches!(self.kind, WantKind::Arena(_))
+    }
+
     /// Allocates the requested upload memory without holding any ring lock.
     pub(crate) fn make(self) -> Option<PinnedMade> {
         make_d3d12_upload(

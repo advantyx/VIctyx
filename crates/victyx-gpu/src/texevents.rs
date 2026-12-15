@@ -1527,17 +1527,33 @@ fn upload_then<R>(
     may: impl Fn(&Queue) -> bool,
     then: impl FnOnce(&mut Queue, UploadCut) -> R,
 ) -> Option<R> {
-    let finished = crate::host::finished();
-    let want = {
-        let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-        let q = g.get_or_insert_with(Queue::default);
-        if !may(q) {
-            return None;
+    let mut waits = 0;
+    let (want, turn) = loop {
+        let finished = crate::host::finished();
+        let want = {
+            let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+            let q = g.get_or_insert_with(Queue::default);
+            if !may(q) {
+                return None;
+            }
+            match q.uploads.cut(len, finished) {
+                Ok(cut) => return Some(then(q, cut)),
+                Err(want) => want,
+            }
+        };
+        // One arena made at a time: a cut that finds another being made
+        // waits for it and cuts again.
+        if want.is_arena() && waits < ARENA_WAITS && arena_one() {
+            match ArenaTurn::take() {
+                Some(turn) => break (want, Some(turn)),
+                None => {
+                    waits += 1;
+                    ArenaTurn::wait();
+                    continue;
+                }
+            }
         }
-        match q.uploads.cut(len, finished) {
-            Ok(cut) => return Some(then(q, cut)),
-            Err(want) => want,
-        }
+        break (want, None);
     };
     let made = want.make()?;
     let finished = crate::host::finished();
@@ -1558,8 +1574,72 @@ fn upload_then<R>(
     };
     let r = then(q, cut);
     drop(g);
+    // The arena is in the queue: the cuts waiting for it go on.
+    drop(turn);
     drop(spare);
     Some(r)
+}
+
+// One upload arena made at a time (`VICTYX_UPLOAD_ARENA_ONE`, on unless 0).
+//
+// When the arena is full, every streaming thread whose cut did not fit made
+// an arena of its own (upload memory, and a new heap when its pool had no
+// room), and all but one were let go after the lock: several threads were
+// in the same host allocation during one long frame. Now one cut makes the
+// arena and the others wait for it (at most [`ARENA_WAITS`] times
+// [`ARENA_WAIT_MS`], then make their own as before) and cut from it.
+// From mandy's release/2.0.6 (Tweek): frames over 100 ms down 40 to 65% on
+// three NVIDIA cards at 4K with RT, same frame rate.
+
+/// How many times a cut waits for an arena being made, and how long each.
+const ARENA_WAITS: u32 = 4;
+const ARENA_WAIT_MS: u64 = 250;
+
+/// Whether an arena is being made, and its end.
+static ARENA_MAKING: Mutex<bool> = Mutex::new(false);
+static ARENA_MADE: std::sync::Condvar = std::sync::Condvar::new();
+
+/// `VICTYX_UPLOAD_ARENA_ONE`: read once; on unless an off word.
+fn arena_one() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = victyx_core::switch::asked("VICTYX_UPLOAD_ARENA_ONE").unwrap_or(true);
+        if !on {
+            tracing::info!("texture events: every cut that needs an upload arena makes its own (VICTYX_UPLOAD_ARENA_ONE=0)");
+        }
+        on
+    })
+}
+
+/// The turn to make the arena: the others wait until it is dropped.
+struct ArenaTurn;
+
+impl ArenaTurn {
+    /// The turn, unless another cut has it.
+    fn take() -> Option<ArenaTurn> {
+        let mut making = ARENA_MAKING.lock().unwrap_or_else(|e| e.into_inner());
+        if *making {
+            None
+        } else {
+            *making = true;
+            Some(ArenaTurn)
+        }
+    }
+
+    /// Until the arena being made is made, or [`ARENA_WAIT_MS`].
+    fn wait() {
+        let making = ARENA_MAKING.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = ARENA_MADE
+            .wait_timeout_while(making, std::time::Duration::from_millis(ARENA_WAIT_MS), |making| *making)
+            .unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+impl Drop for ArenaTurn {
+    fn drop(&mut self) {
+        *ARENA_MAKING.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        ARENA_MADE.notify_all();
+    }
 }
 
 static UPLOAD_STATS: crate::staging::UploadStats = crate::staging::UploadStats::new();
@@ -6205,5 +6285,24 @@ mod make_ahead_tests {
         }));
         assert!(panic.is_err());
         assert!(reserve_hosted_make(&making).is_some());
+    }
+}
+
+#[cfg(test)]
+mod arena_turn_tests {
+    use super::{ARENA_WAIT_MS, ArenaTurn};
+
+    #[test]
+    fn one_arena_turn_at_a_time_and_the_next_once_it_is_dropped() {
+        let turn = ArenaTurn::take().expect("the first turn");
+        assert!(ArenaTurn::take().is_none());
+        drop(turn);
+        let again = ArenaTurn::take();
+        assert!(again.is_some());
+        drop(again);
+        // No turn held: the wait returns at once.
+        let at = std::time::Instant::now();
+        ArenaTurn::wait();
+        assert!(at.elapsed() < std::time::Duration::from_millis(ARENA_WAIT_MS));
     }
 }

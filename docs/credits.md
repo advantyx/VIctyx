@@ -58,7 +58,7 @@ Written anew for VIctyx unless the source file says it is ported:
 - **oplite/OP-lite:** buffers that keep what the first shader to write them stored, and leaf-shaped sun shadows.
 - **sov87/larp-weather-fix** and **lowbit/ps5-gta6-weather:** the weather fix ([weather.md](weather.md)).
 - **nogueiraaaabb/aura** and **ka1qux/clancy-larp:** memory budgets for 6 and 8 GB cards.
-- **Mandy:** fewer decompression workers on cards of 8 GB or less, the indirect argument clamp made at start, and the one-instruction wrap of a shifted view offset.
+- **Mandy:** fewer decompression workers on cards of 8 GB or less, the indirect argument clamp made at start, the one-instruction wrap of a shifted view offset, and one texture upload arena made at a time (with Tweek).
 - **ka1qux/clancy-larp:** rays that go nowhere or past any structure left untraced.
 - **MrEikka/jaxe:** the first Intel XeSS frame generation in a layer for this game, and refreshes of host copies that pass over 2 MiB chunks nothing was written in ([`VICTYX_COLD_SKIP`](environment-variables.md)), and the FSR runtime kept across the title's frame resets instead of made again.
 - **MrEikka/jaxe** and **cool_fox:** compute programs' buffer and texture reads at one address for the whole wave kept in scalar registers (cool_fox's idea, jaxe's version), and the card's own bit-field extract for a field set at run time.
