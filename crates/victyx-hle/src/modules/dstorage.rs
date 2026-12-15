@@ -620,9 +620,12 @@ fn memory_cap(ram_gib: Option<u64>) -> usize {
 /// Laptop at 4K about 30% slower in 3 of 3 runs and an RTX 4060 at 1440p in 5 of 6 with 16;
 /// with 4, the 4070 was fast in 2 of 3 (+29% fps on average) and the 4060 in 2 of 2, loading
 /// no slower on 6 or 24 cores (mandy 6682a9267). A card with more memory measured no gain from
-/// 4 (an RX 7900 XTX, 4K: 53.98 against 54.53 fps, 3 laps a side).
+/// 4 (an RX 7900 XTX, 4K: 53.98 against 54.53 fps, 3 laps a side). Below 2 GiB the default
+/// stands too: most integrated GPUs and APUs report 128 to 512 MiB there and were never measured
+/// with 4; an APU with 2 to 8.5 GiB reserved in its BIOS (ROG Ally, Legion Go) reports that and
+/// takes 4, as do PCs of 16 GiB or less already (mandy d96847cdf).
 fn small_card_workers(vram_mb: u64) -> Option<usize> {
-    (vram_mb > 0 && vram_mb <= 8704).then_some(4)
+    (2048..=8704).contains(&vram_mb).then_some(4)
 }
 
 fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
@@ -2005,10 +2008,14 @@ mod small_card_tests {
     use super::small_card_workers;
 
     #[test]
-    fn a_card_of_8_5_gib_or_less_gets_4_workers_and_a_bigger_or_unknown_one_none() {
+    fn a_card_of_2_to_8_5_gib_gets_4_workers_and_a_bigger_smaller_or_unknown_one_none() {
         assert_eq!(small_card_workers(8 * 1024 - 300), Some(4));
         assert_eq!(small_card_workers(8704), Some(4));
-        assert_eq!(small_card_workers(512), Some(4));
+        assert_eq!(small_card_workers(2048), Some(4));
+        // Integrated GPUs and APUs that report little memory of their own: the default stands.
+        assert_eq!(small_card_workers(128), None);
+        assert_eq!(small_card_workers(512), None);
+        assert_eq!(small_card_workers(2047), None);
         assert_eq!(small_card_workers(8705), None);
         assert_eq!(small_card_workers(12 * 1024), None);
         assert_eq!(small_card_workers(24 * 1024), None);
