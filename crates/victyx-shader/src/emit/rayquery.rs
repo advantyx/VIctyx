@@ -37,6 +37,13 @@ use crate::native::RootType;
 /// handful; the number only has to be far past any of those and short of forever.
 const WALK_STEPS: u32 = 65_536;
 
+/// The farthest an origin's or direction's coordinate may be from 0 for its ray to be traced
+/// (with the walks bounded); the game's world and its normalised directions are far inside it.
+const RAY_REACH: f32 = 1e10;
+/// A direction with no coordinate past this from 0 goes nowhere, and is not traced (with the
+/// walks bounded).
+const RAY_STILL: f32 = 1e-20;
+
 /// Whether queries are guarded (walks bounded, infinite rays not traced):
 /// `VICTYX_RAY_GUARD=0` gives the shaders as they were.
 fn walk_bounded() -> bool {
@@ -247,22 +254,15 @@ impl<'a> Lower<'a> {
 
     /// Whether the ray is valid (every input ordered, `max(tmin, 0.0) <= tmax`), along with
     /// non-negative `tmin` so `0.0 <= TMin <= TMax` holds unconditionally (in `self.cur`).
-    /// VIctyx, with the walks bounded: the origin and the direction finite too. An infinite
-    /// origin or direction is no ray a structure can be walked with, and what a driver does
-    /// with one is its own affair; finiteness is read off the bits, which no fast-math folding
-    /// touches.
+    /// VIctyx, with the walks bounded: the origin and the direction within [`RAY_REACH`] of 0
+    /// (so finite), and the direction going somewhere (a coordinate past [`RAY_STILL`]). Such
+    /// a ray divides by zero or by infinity at every box of a structure and can send a card
+    /// through all of it; what a driver does with one is its own affair. Read off the bits,
+    /// which no fast-math folding touches.
     fn ray_valid(&mut self, tmin: V, clamp_tmin: bool, tmax: V, origin: [V; 3], direction: [V; 3]) -> (V, V) {
         let (mut valid, tmin) = emit_ray_valid(&mut self.s, self.cur, tmin, clamp_tmin, tmax, origin, direction);
         if walk_bounded() {
-            let c = self.cur;
-            let i32t = self.s.t.i32;
-            let (magnitude, infinity) = (self.s.m.i32(0x7fff_ffff), self.s.m.i32(0x7f80_0000));
-            for &v in origin.iter().chain(&direction) {
-                let bits = self.s.m.cast(c, Cast::Bitcast, v, i32t);
-                let bits = self.s.m.bin(c, Bin::And, bits, magnitude);
-                let ok = self.s.m.cmp(c, pred::IULT, bits, infinity);
-                valid = self.s.m.bin(c, Bin::And, valid, ok);
-            }
+            valid = emit_ray_guard(&mut self.s, self.cur, valid, origin, direction);
         }
         (valid, tmin)
     }
@@ -701,6 +701,42 @@ fn emit_ray_valid(
     (valid, clamped_tmin)
 }
 
+/// `valid` and, in block `c`, the origin and the direction within [`RAY_REACH`] of 0 (so
+/// finite and numbers) and the direction going somewhere (a coordinate past [`RAY_STILL`] from
+/// 0), read off the bits.
+fn emit_ray_guard(
+    s: &mut crate::emit::shader::Shader,
+    c: usize,
+    mut valid: V,
+    origin: [V; 3],
+    direction: [V; 3],
+) -> V {
+    let i32t = s.t.i32;
+    let magnitude = s.m.i32(0x7fff_ffff);
+    let (reach, still) = (s.m.i32(RAY_REACH.to_bits()), s.m.i32(RAY_STILL.to_bits()));
+    for &v in origin.iter().chain(&direction) {
+        let bits = s.m.cast(c, Cast::Bitcast, v, i32t);
+        let bits = s.m.bin(c, Bin::And, bits, magnitude);
+        // (Infinities and what is no number have greater magnitude bits than any finite.)
+        let ok = s.m.cmp(c, pred::IULT, bits, reach);
+        valid = s.m.bin(c, Bin::And, valid, ok);
+    }
+    let mut goes = None;
+    for &v in &direction {
+        let bits = s.m.cast(c, Cast::Bitcast, v, i32t);
+        let bits = s.m.bin(c, Bin::And, bits, magnitude);
+        let moves = s.m.cmp(c, pred::IUGT, bits, still);
+        goes = Some(match goes {
+            None => moves,
+            Some(g) => s.m.bin(c, Bin::Or, g, moves),
+        });
+    }
+    match goes {
+        Some(goes) => s.m.bin(c, Bin::And, valid, goes),
+        None => valid,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -708,7 +744,7 @@ mod tests {
     use crate::emit::{HostShader, UserData, validator};
     use crate::native::HwStage;
 
-    fn build_ray_valid_shader(clamp_tmin: bool) -> (HostShader, Vec<String>) {
+    fn build_ray_valid_shader(clamp_tmin: bool, guard: bool) -> (HostShader, Vec<String>) {
         let (dxil, ops) = recording(|| {
             let mut s = Shader::new(false);
             s.threads = Some([1, 1, 1]);
@@ -746,6 +782,7 @@ mod tests {
             let tmin = if clamp_tmin { f[0] } else { s.m.f32(0) };
             let (valid, clamped_tmin) =
                 emit_ray_valid(&mut s, b, tmin, clamp_tmin, f[1], [f[2], f[3], f[4]], [f[5], f[6], f[7]]);
+            let valid = if guard { emit_ray_guard(&mut s, b, valid, [f[2], f[3], f[4]], [f[5], f[6], f[7]]) } else { valid };
             let valid_i32 = s.m.select(b, valid, one, zero);
             let clamped_i32 = s.m.cast(b, Cast::Bitcast, clamped_tmin, i32t);
             let (undef, four, mask) = (s.m.undef(i32t), s.m.i32(4), s.m.i8(0xF));
@@ -785,7 +822,7 @@ mod tests {
 
     #[test]
     fn ray_valid_emits_select_clamp_and_validates() {
-        let (mut shader, ops) = build_ray_valid_shader(true);
+        let (mut shader, ops) = build_ray_valid_shader(true, false);
         assert!(!ops.iter().any(|op| op == "binary.f32"), "the range check must not use FMax");
         #[cfg(windows)]
         {
@@ -879,17 +916,25 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn ray_valid_clamps_negative_tmin_and_rejects_nan_or_negative_tmax_on_gpu() {
-        check_ray_valid_on_gpu(true);
+        check_ray_valid_on_gpu(true, false);
+    }
+
+    /// With the walks bounded every case above keeps its answer, and a ray that is infinite,
+    /// past 1e10 from 0, or whose direction has no coordinate past 1e-20 is not traced.
+    #[cfg(windows)]
+    #[test]
+    fn ray_guard_rejects_infinite_far_and_still_rays_on_gpu() {
+        check_ray_valid_on_gpu(true, true);
     }
 
     #[cfg(windows)]
     #[test]
     fn ray_valid_with_constant_zero_tmin_on_gpu() {
-        check_ray_valid_on_gpu(false);
+        check_ray_valid_on_gpu(false, false);
     }
 
     #[cfg(windows)]
-    fn check_ray_valid_on_gpu(clamp_tmin: bool) {
+    fn check_ray_valid_on_gpu(clamp_tmin: bool, guard: bool) {
         use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
         use windows::Win32::Graphics::Direct3D12::*;
         use windows::Win32::Graphics::Dxgi::Common::*;
@@ -995,7 +1040,7 @@ mod tests {
             }
         }
 
-        let (shader, _) = build_ray_valid_shader(clamp_tmin);
+        let (shader, _) = build_ray_valid_shader(clamp_tmin, guard);
         let ray_case = |tmin: f32, tmax: f32, origin: [f32; 3], dir: [f32; 3]| -> [u32; 8] {
             [
                 tmin.to_bits(),
@@ -1014,7 +1059,7 @@ mod tests {
             Exact(u32),
             IfValidZero { raw_tmax: u32 },
         }
-        let cases: &[(&str, [u32; 8], Option<u32>, ExpectTmin)] = &[
+        let mut cases: Vec<(&str, [u32; 8], Option<u32>, ExpectTmin)> = vec![
             (
                 "negative_tmin_valid_clamps_to_zero",
                 ray_case(-1.0, 10.0, [0.0; 3], [0.0, 0.0, 1.0]),
@@ -1180,6 +1225,64 @@ mod tests {
                 ExpectTmin::Any,
             ),
         ];
+        if guard {
+            cases.extend([
+                (
+                    "guard_infinite_origin_rejected",
+                    ray_case(0.5, 1.0, [f32::INFINITY, 0.0, 0.0], [0.0, 0.0, 1.0]),
+                    Some(0),
+                    ExpectTmin::Exact(0.5f32.to_bits()),
+                ),
+                (
+                    "guard_infinite_direction_rejected",
+                    ray_case(0.5, 1.0, [0.0; 3], [0.0, f32::NEG_INFINITY, 1.0]),
+                    Some(0),
+                    ExpectTmin::Exact(0.5f32.to_bits()),
+                ),
+                (
+                    "guard_far_origin_rejected",
+                    ray_case(0.5, 1.0, [0.0, 0.0, -2e10], [0.0, 0.0, 1.0]),
+                    Some(0),
+                    ExpectTmin::Exact(0.5f32.to_bits()),
+                ),
+                (
+                    "guard_far_direction_rejected",
+                    ray_case(0.5, 1.0, [0.0; 3], [2e10, 0.0, 0.0]),
+                    Some(0),
+                    ExpectTmin::Exact(0.5f32.to_bits()),
+                ),
+                (
+                    "guard_near_reach_traced",
+                    ray_case(0.5, 1.0, [9e9, -9e9, 0.0], [0.0, 0.0, -9e9]),
+                    Some(1),
+                    ExpectTmin::Exact(0.5f32.to_bits()),
+                ),
+                (
+                    "guard_zero_direction_rejected",
+                    ray_case(0.5, 1.0, [0.0; 3], [0.0; 3]),
+                    Some(0),
+                    ExpectTmin::Exact(0.5f32.to_bits()),
+                ),
+                (
+                    "guard_negative_zero_direction_rejected",
+                    ray_case(0.5, 1.0, [0.0; 3], [-0.0, -0.0, -0.0]),
+                    Some(0),
+                    ExpectTmin::Exact(0.5f32.to_bits()),
+                ),
+                (
+                    "guard_still_direction_rejected",
+                    ray_case(0.5, 1.0, [0.0; 3], [1e-21, -1e-21, 0.0]),
+                    Some(0),
+                    ExpectTmin::Exact(0.5f32.to_bits()),
+                ),
+                (
+                    "guard_slow_direction_traced",
+                    ray_case(0.5, 1.0, [0.0; 3], [0.0, -1e-19, 0.0]),
+                    Some(1),
+                    ExpectTmin::Exact(0.5f32.to_bits()),
+                ),
+            ]);
+        }
 
         let _lock = GPU_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::emit::buffer_tests::run_on_capable_backends(open_device, |label, host| {
