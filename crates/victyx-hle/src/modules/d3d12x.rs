@@ -26,6 +26,7 @@ extern "system" fn create_device(
 /// then the process ends as the console ends a title.
 fn host_gpu_failed(what: &str) -> ! {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    super::xgamesave::finish();
     super::gameinput::shutdown();
     victyx_loader::log_crash(&format!("victyx: host GPU failure: {what}"));
     if what.contains("device removed") && victyx_gpu::pipeline::relaunches_after_failure() {

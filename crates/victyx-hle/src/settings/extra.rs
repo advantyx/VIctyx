@@ -635,6 +635,7 @@ pub(super) fn restart() -> bool {
     match cmd.spawn() {
         Ok(_) => {
             println!("settings       menu: restarting");
+            crate::modules::xgamesave::finish();
             crate::playtime::checkpoint();
             crate::modules::gameinput::shutdown();
             victyx_core::later::finish();

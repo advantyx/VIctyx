@@ -548,6 +548,7 @@ pub fn run_orderly_shutdown_hooks() {
 }
 
 fn end() {
+    super::xgamesave::finish();
     // The next start must not see cleanup this process owes it (the crash
     // marker, for one): TerminateProcess skips everything after `run`
     // returns, so the hooks run here, before the process ends.

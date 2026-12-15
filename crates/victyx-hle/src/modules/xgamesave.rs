@@ -20,12 +20,20 @@
 //! folder is its name made safe (and shortened) plus a hash of the exact
 //! name, so names differing only in case get different folders. Offline there is no cloud copy, so nothing
 //! ever needs a sync.
+//!
+//! Updates and deletions run on a thread of ours, as the console does them: their flushes take
+//! over a second on some drives, and the title submits its autosaves on a thread its frames wait
+//! for. Every save call takes its place in line ([`Turn`]) when the title makes it, so a read sees
+//! the updates submitted before it; the ways the process ends wait for the line ([`finish`]).
+//! After larponarc d1e7967 (a SATA drive: 0.4 s a flush, 1.5 s of frozen picture an autosave).
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{CString, c_char, c_void};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::collections::VecDeque;
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use super::xasync::{self, AsyncBlock, E_INVALIDARG};
 use super::xgameruntime::{
@@ -79,6 +87,123 @@ static SAVES: Mutex<()> = Mutex::new(());
 
 fn saves_lock() -> std::sync::MutexGuard<'static, ()> {
     SAVES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The save calls that are not over, in the order the title made them.
+struct Line {
+    /// The last number given out, and the numbers still in line.
+    state: Mutex<(u64, VecDeque<u64>)>,
+    moved: Condvar,
+}
+
+static LINE: Line = Line::new();
+
+impl Line {
+    const fn new() -> Line {
+        Line { state: Mutex::new((0, VecDeque::new())), moved: Condvar::new() }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, (u64, VecDeque<u64>)> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn join(&'static self) -> Turn {
+        let mut state = self.state();
+        state.0 += 1;
+        let number = state.0;
+        state.1.push_back(number);
+        Turn { line: self, number }
+    }
+
+    /// Waits until nobody is in line, `limit` at most; false if it ran out.
+    fn empty_within(&self, limit: Duration) -> bool {
+        let waited = self.moved.wait_timeout_while(self.state(), limit, |s| !s.1.is_empty());
+        waited.unwrap_or_else(|e| e.into_inner()).0.1.is_empty()
+    }
+}
+
+/// One call's place in line, left when dropped (also by a call that never ran). Never held while
+/// the title's code runs: that may make save calls, which would wait for it.
+struct Turn {
+    line: &'static Line,
+    number: u64,
+}
+
+impl Turn {
+    fn is_next(&self) -> bool {
+        self.line.state().1.front() == Some(&self.number)
+    }
+
+    /// Waits until every call made before this one is over.
+    fn wait(&self) {
+        let state = self.line.state();
+        let before = |s: &mut (u64, VecDeque<u64>)| s.1.front() != Some(&self.number);
+        drop(self.line.moved.wait_while(state, before));
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.line.state().1.retain(|n| *n != self.number);
+        self.line.moved.notify_all();
+    }
+}
+
+/// The place in line of a call that answers at once, when its turn is up.
+fn wait_in_line() -> Turn {
+    let turn = LINE.join();
+    turn.wait();
+    turn
+}
+
+/// Starts a call that writes: `work` runs on a thread of ours in its turn.
+fn write_in_line(
+    block: *mut AsyncBlock,
+    identity: *const c_void,
+    work: impl FnOnce() -> HRESULT + Send + 'static,
+) -> HRESULT {
+    let turn = LINE.join();
+    xasync::pending_with(block, identity, move || {
+        turn.wait();
+        let hr = work();
+        drop(turn);
+        if hr < 0 { Err(hr) } else { Ok(Vec::new()) }
+    })
+}
+
+/// Starts a call that only reads: done at once, or, with others before it in line, on a thread
+/// of ours in its turn.
+fn read_in_line(
+    block: *mut AsyncBlock,
+    identity: *const c_void,
+    work: impl FnOnce() -> Result<Vec<u8>, HRESULT> + Send + 'static,
+) -> HRESULT {
+    #[cfg(test)]
+    let carried = read_tests::take_resize();
+    let turn = LINE.join();
+    if turn.is_next() {
+        #[cfg(test)]
+        read_tests::set_resize(carried);
+        let result = work();
+        drop(turn);
+        return xasync::finished_with(block, identity, result);
+    }
+    xasync::pending_with(block, identity, move || {
+        turn.wait();
+        #[cfg(test)]
+        read_tests::set_resize(carried);
+        let result = work();
+        drop(turn);
+        result
+    })
+}
+
+/// Before the process ends: waits for the saves the title has submitted, but not for ever (a
+/// drive that no longer answers).
+pub(crate) fn finish() {
+    if !LINE.empty_within(Duration::from_secs(10)) {
+        tracing::warn!("game save: the process ends with a save not written; the one before it is kept");
+    }
 }
 
 /// `name` as a file name: letters, digits, `-` and `_` stay, every other
@@ -492,10 +617,12 @@ fn used_bytes(root: &Path) -> u64 {
 struct Provider {
     root: PathBuf,
 }
+#[derive(Clone)]
 struct Container {
     name: String,
     dir: PathBuf,
 }
+#[derive(Clone)]
 struct Update {
     name: String,
     dir: PathBuf,
@@ -530,14 +657,10 @@ impl Provider {
             .join(format!("{:016X}", xuser::XUID))
             .join(file_name(config));
         std::fs::create_dir_all(&root).map_err(|_| NO_ACCESS)?;
+        let _turn = wait_in_line();
         let _saves = saves_lock();
         containers(&root); // converts old containers now
         Ok(Provider { root })
-    }
-
-    fn remaining(&self) -> u64 {
-        let _saves = saves_lock();
-        remaining(&self.root)
     }
 
     fn container(&self, name: &str) -> Container {
@@ -550,6 +673,7 @@ impl Provider {
 
 /// Quota left under a provider's root, or less if the host disk is fuller.
 fn remaining(root: &Path) -> u64 {
+    let _saves = saves_lock();
     QUOTA
         .saturating_sub(used_bytes(root))
         .min(storage::disk_free(root))
@@ -1006,6 +1130,7 @@ pub struct BlobInfo {
 /// `keep` until it returns false; never under our lock (it may call us).
 fn report(root: &Path, keep: impl Fn(&str) -> bool, context: *mut c_void, callback: ContainerCallback) {
     let infos: Vec<(CString, CString, u32, u64, i64)> = {
+        let _turn = wait_in_line();
         let _saves = saves_lock();
         containers(root)
             .into_iter()
@@ -1079,10 +1204,12 @@ extern "system" fn quota_async(
     provider: *const Provider,
     block: *mut AsyncBlock,
 ) -> HRESULT {
-    let result = get(provider)
-        .ok_or(E_INVALIDARG)
-        .map(|p| xasync::bytes(p.remaining() as i64));
-    xasync::finished_with(block, (&raw const QUOTA_CALL).cast(), result)
+    let identity = (&raw const QUOTA_CALL).cast();
+    let Some(p) = get(provider) else {
+        return xasync::finished(block, identity, E_INVALIDARG);
+    };
+    let root = p.root.clone();
+    read_in_line(block, identity, move || Ok(xasync::bytes(remaining(&root) as i64)))
 }
 extern "system" fn quota_result(_: This, block: *mut AsyncBlock, out: *mut i64) -> HRESULT {
     xasync::result(block, (&raw const QUOTA_CALL).cast(), out)
@@ -1094,12 +1221,16 @@ extern "system" fn delete_async(
     name: *const c_char,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    let identity = (&raw const DELETE).cast();
     let hr = match (get(provider), text(name)) {
-        (Some(p), Some(name)) if valid_container(&name) => delete(&p.root, &name),
+        (Some(p), Some(name)) if valid_container(&name) => {
+            let root = p.root.clone();
+            return write_in_line(block, identity, move || delete(&root, &name));
+        }
         (Some(_), Some(_)) => INVALID_CONTAINER_NAME,
         _ => E_INVALIDARG,
     };
-    xasync::finished(block, (&raw const DELETE).cast(), hr)
+    xasync::finished(block, identity, hr)
 }
 extern "system" fn delete_result(_: This, block: *mut AsyncBlock) -> HRESULT {
     let none = std::ptr::null_mut();
@@ -1175,6 +1306,7 @@ extern "system" fn enumerate_blobs(
     };
     let prefix = text(prefix).unwrap_or_default();
     let blobs = {
+        let _turn = wait_in_line();
         let _saves = saves_lock();
         let version = current_named(&c.dir, &c.name).ok().flatten();
         version.map(|v| v.sizes()).unwrap_or_default()
@@ -1214,7 +1346,11 @@ extern "system" fn read_blobs(
     };
     // SAFETY: the title passes its count.
     let wanted = unsafe { count.as_ref() }.copied().unwrap_or(0);
-    let blobs = match read(c, names(blob_names, wanted)) {
+    let read = {
+        let _turn = wait_in_line();
+        read(c, names(blob_names, wanted))
+    };
+    let blobs = match read {
         Ok(blobs) => blobs,
         Err(hr) => return hr,
     };
@@ -1239,11 +1375,12 @@ extern "system" fn read_async(
     count: u32,
     block: *mut AsyncBlock,
 ) -> HRESULT {
-    let result = match get(container) {
-        Some(c) => read(c, names(blob_names, count)).and_then(|blobs| layout(&blobs, 0)),
-        None => Err(E_INVALIDARG),
+    let identity = (&raw const READ).cast();
+    let Some(c) = get(container).cloned() else {
+        return xasync::finished(block, identity, E_INVALIDARG);
     };
-    xasync::finished_with(block, (&raw const READ).cast(), result)
+    let names = names(blob_names, count);
+    read_in_line(block, identity, move || read(&c, names).and_then(|blobs| layout(&blobs, 0)))
 }
 extern "system" fn read_result(
     _: This,
@@ -1343,8 +1480,22 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
 }
 
 extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
-    let hr = get(update).map_or(E_INVALIDARG, Update::submit);
-    xasync::finished(block, (&raw const SUBMIT).cast(), hr)
+    let identity = (&raw const SUBMIT).cast();
+    // A copy: the title may close the update before it is written.
+    let Some(update) = get(update).cloned() else {
+        return xasync::finished(block, identity, E_INVALIDARG);
+    };
+    write_in_line(block, identity, move || {
+        let start = Instant::now();
+        let hr = update.submit();
+        tracing::info!(
+            container = update.name,
+            ms = start.elapsed().as_millis() as u64,
+            result = format_args!("{hr:#x}"),
+            "game save: written"
+        );
+        hr
+    })
 }
 extern "system" fn submit_result(_: This, block: *mut AsyncBlock) -> HRESULT {
     let none = std::ptr::null_mut();
@@ -1608,10 +1759,18 @@ mod read_tests {
         assert_eq!(reader.consumed, 0);
     }
 
-    // Change the open file through a second handle at a deterministic point.
-    // Both entry points perform the read on the calling thread.
+    // Change the open file through a second handle at a deterministic point. A read in line
+    // may run on a thread of ours: `read_in_line` carries the caller's value there.
     thread_local! {
         static RESIZE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub(super) fn take_resize() -> Option<u64> {
+        RESIZE.take()
+    }
+
+    pub(super) fn set_resize(len: Option<u64>) {
+        RESIZE.set(len);
     }
 
     pub(super) fn resize_after_metadata(path: &Path) -> std::io::Result<()> {
@@ -1664,6 +1823,8 @@ mod read_tests {
             };
             let name = c"a".as_ptr();
             assert_eq!(read_async(null(), c, &name, 1, &mut block), S_OK);
+            // (in line behind other tests' calls, it is read on a thread of ours)
+            let _ = xasync::XAsyncGetStatus(&mut block, true);
             read_result(null(), &mut block, out.len(), out.as_mut_ptr(), count)
         });
     }
@@ -1718,4 +1879,126 @@ fn layout_writes_checked_size() {
     let out = layout(&[("a".to_string(), vec![7; 5])], 0).unwrap();
     assert_eq!(&out[8..12], &5u32.to_le_bytes());
     assert_eq!(reportable_size(u64::from(u32::MAX) + 2), None);
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::*;
+    use xasync::{E_PENDING, XAsyncGetStatus};
+
+    const THIS: This = std::ptr::null();
+
+    fn provider(tag: &str) -> Provider {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("victyx-{tag}-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        Provider { root }
+    }
+
+    fn block() -> Box<AsyncBlock> {
+        Box::new(AsyncBlock {
+            queue: std::ptr::null(),
+            context: std::ptr::null_mut(),
+            callback: None,
+            internal: [0; 4],
+        })
+    }
+
+    /// Submits blob `a` = `data`, closing the update at once.
+    fn submit(c: &Container, data: &[u8], block: &mut AsyncBlock) {
+        let mut update = std::ptr::null_mut();
+        assert_eq!(create_update(THIS, c, c"Slot".as_ptr(), &mut update), S_OK);
+        assert_eq!(write_blob(THIS, update, c"a".as_ptr(), data.as_ptr(), data.len()), S_OK);
+        assert_eq!(submit_async(THIS, update, block), S_OK);
+        close_update(THIS, update);
+    }
+
+    /// The call returns while its save waits (here for another call in
+    /// line, in play for the drive), and a read made after it sees it.
+    #[test]
+    fn a_submit_returns_before_it_is_written_and_later_reads_see_it() {
+        let p = provider("line");
+        let c = p.container("slot");
+        let mut first = block();
+        submit(&c, b"old", &mut first);
+        assert_eq!(XAsyncGetStatus(&mut *first, true), S_OK);
+
+        let held = wait_in_line();
+        let (mut save, mut reading) = (block(), block());
+        submit(&c, b"new", &mut save);
+        assert_eq!(read_async(THIS, &c, std::ptr::null(), 0, &mut *reading), S_OK);
+        assert_eq!(XAsyncGetStatus(&mut *save, false), E_PENDING);
+        assert_eq!(XAsyncGetStatus(&mut *reading, false), E_PENDING);
+        assert_eq!(read(&c, None).unwrap()[0].1, b"old", "nothing written yet");
+        drop(held);
+
+        assert_eq!(XAsyncGetStatus(&mut *reading, true), S_OK);
+        let mut out = [0_u64; 32];
+        let mut count = 0;
+        let out = out.as_mut_ptr().cast::<u8>();
+        assert_eq!(read_result(THIS, &mut *reading, 256, out, &mut count), S_OK);
+        assert_eq!(count, 1);
+        // SAFETY: one blob entry, whose data pointer is into `out`.
+        let data = unsafe {
+            let size = out.add(8).cast::<u32>().read() as usize;
+            std::slice::from_raw_parts(out.add(16).cast::<*const u8>().read(), size)
+        };
+        assert_eq!(data, b"new");
+        assert_eq!(XAsyncGetStatus(&mut *save, true), S_OK);
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    /// Saves and deletions made in a row take effect in that order.
+    #[test]
+    fn saves_and_deletions_keep_the_title_s_order() {
+        let p = provider("order");
+        let (kept, gone) = (p.container("kept"), p.container("gone"));
+        let mut blocks: Vec<_> = (0..24).map(|_| block()).collect();
+        for (i, four) in blocks.chunks_mut(4).enumerate() {
+            submit(&gone, b"x", &mut four[0]);
+            assert_eq!(delete_async(THIS, &p, c"kept".as_ptr(), &mut *four[1]), S_OK);
+            submit(&kept, format!("{i}").as_bytes(), &mut four[2]);
+            assert_eq!(delete_async(THIS, &p, c"gone".as_ptr(), &mut *four[3]), S_OK);
+        }
+        // A call that answers at once waits for all of them.
+        extern "system" fn name(info: *const ContainerInfo, context: *mut c_void) -> bool {
+            // SAFETY: both come from the call below.
+            unsafe { (*context.cast::<Vec<String>>()).push(text((*info).name).unwrap()) };
+            true
+        }
+        let mut names = Vec::<String>::new();
+        assert_eq!(enumerate_containers(THIS, &p, (&raw mut names).cast(), Some(name)), S_OK);
+        assert_eq!(names, ["kept"]);
+        assert_eq!(read(&kept, None).unwrap()[0].1, b"5");
+        for b in &mut blocks {
+            assert_eq!(XAsyncGetStatus(&mut **b, true), S_OK);
+        }
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    /// A call refused before it starts leaves the line.
+    #[test]
+    fn a_refused_call_does_not_hold_up_the_next() {
+        let p = provider("refused");
+        assert!(delete_async(THIS, &p, c"slot".as_ptr(), std::ptr::null_mut()) < 0);
+        drop(wait_in_line());
+        std::fs::remove_dir_all(&p.root).unwrap();
+    }
+
+    #[test]
+    fn the_end_waits_for_the_line_but_not_for_ever() {
+        let line: &'static Line = Box::leak(Box::new(Line::new()));
+        assert!(line.empty_within(Duration::ZERO));
+        let turn = line.join();
+        assert!(!line.empty_within(Duration::from_millis(20)));
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(turn);
+        });
+        assert!(line.empty_within(Duration::from_secs(10)));
+        worker.join().unwrap();
+    }
 }
