@@ -614,6 +614,17 @@ fn memory_cap(ram_gib: Option<u64>) -> usize {
     }
 }
 
+/// The most default decompression workers on a card with `vram_mb` of its own memory: 4 at
+/// 8.5 GiB or less (`None` above, or where the card's memory is not known, 0). Many workers
+/// decompressing at once on such a card left it in a slow state for a whole run: an RTX 4070
+/// Laptop at 4K about 30% slower in 3 of 3 runs and an RTX 4060 at 1440p in 5 of 6 with 16;
+/// with 4, the 4070 was fast in 2 of 3 (+29% fps on average) and the 4060 in 2 of 2, loading
+/// no slower on 6 or 24 cores (mandy 6682a9267). A card with more memory measured no gain from
+/// 4 (an RX 7900 XTX, 4K: 53.98 against 54.53 fps, 3 laps a side).
+fn small_card_workers(vram_mb: u64) -> Option<usize> {
+    (vram_mb > 0 && vram_mb <= 8704).then_some(4)
+}
+
 fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
     parallelism.max(1).min(memory_cap(ram_gib))
 }
@@ -652,12 +663,22 @@ fn scheduler() -> Option<&'static Scheduler> {
         // UMA host, whose decompression and frames share one memory.
         let default_workers = crate::modules::placement::background_processors().map_or(ram_capped, |n| n.min(ram_capped).max(1));
         let default_workers = if victyx_gpu::host_is_uma() { default_workers.min(4) } else { default_workers };
-        let workers = std::env::var("VICTYX_DSTORAGE_WORKERS")
+        let asked = std::env::var("VICTYX_DSTORAGE_WORKERS")
             .or_else(|_| std::env::var("DARNER_DSTORAGE_WORKERS"))
             .ok()
             .and_then(|s| s.trim().parse::<usize>().ok())
-            .map(|n| n.clamp(1, 64))
-            .unwrap_or(default_workers);
+            .map(|n| n.clamp(1, 64));
+        let workers = asked.unwrap_or_else(|| {
+            // (Read without a device: the scheduler can start before it.)
+            let vram_mb = victyx_gpu::hwinfo::detect().vram_mb;
+            match small_card_workers(vram_mb) {
+                Some(most) if most < default_workers => {
+                    tracing::info!(workers = most, vram_mb, "dstorage: fewer decompression workers on a card of 8 GB or less");
+                    most
+                }
+                _ => default_workers,
+            }
+        });
         let started = (0..workers)
             .filter(|i| {
                 std::thread::Builder::new()
@@ -1976,6 +1997,23 @@ pub(crate) fn module() -> HleModule {
         name: "dstorage",
         dlls: &["xcrdapi.dll"],
         exports: vec![hle_export!(DStorageGetFactory)],
+    }
+}
+
+#[cfg(test)]
+mod small_card_tests {
+    use super::small_card_workers;
+
+    #[test]
+    fn a_card_of_8_5_gib_or_less_gets_4_workers_and_a_bigger_or_unknown_one_none() {
+        assert_eq!(small_card_workers(8 * 1024 - 300), Some(4));
+        assert_eq!(small_card_workers(8704), Some(4));
+        assert_eq!(small_card_workers(512), Some(4));
+        assert_eq!(small_card_workers(8705), None);
+        assert_eq!(small_card_workers(12 * 1024), None);
+        assert_eq!(small_card_workers(24 * 1024), None);
+        // Not known: the default stands.
+        assert_eq!(small_card_workers(0), None);
     }
 }
 
