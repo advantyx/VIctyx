@@ -91,12 +91,14 @@ impl Fields {
     }
 }
 
-/// `VICTYX_SECOND_BIAS` (off unless asked): the title's second level bias reaches the host's samplers
-/// ([`level_bias`]). The title sets it where its picture is rendered smaller than it is shown, so
-/// its textures are read as sharp as the shown size asks; without it they are a level or two softer.
+/// `VICTYX_SECOND_BIAS` (on unless set to an off word): the title's second level bias reaches the
+/// host's samplers ([`level_bias`]). The title sets it where its picture is rendered smaller than it
+/// is shown, so its textures are read as sharp as the shown size asks; without it they are a level or
+/// two softer. On by default as in larp-amd 4.7 (iceboerg00/larp-amd), where it has shipped since
+/// 12-12; a lap here measured no cost (53.0 against 53.4 fps, within noise).
 fn second_bias() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| victyx_core::switch::on("VICTYX_SECOND_BIAS"))
+    *ON.get_or_init(|| victyx_core::switch::asked("VICTYX_SECOND_BIAS").unwrap_or(true))
 }
 
 /// The level bias of a sampler with the console's two (`LOD_BIAS` and `LOD_BIAS_SEC`), which its

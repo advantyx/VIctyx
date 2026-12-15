@@ -32,7 +32,7 @@ As LarpCity credits them:
 
 Written anew for VIctyx unless the source file says it is ported:
 
-- **iceboerg00/larp-amd** and **VGLALALA/ReVictory-RDNA3:** Radeon work.
+- **iceboerg00/larp-amd** and **VGLALALA/ReVictory-RDNA3:** Radeon work; larp-amd 4.7's choice to give the samplers the title's second level bias by default.
 - **GIMZZY's larp:** the 16-bit interpolation fix and the benchmark route.
 - **skuza-oss/vodka** and its Radeon port: the busiest-thread reading, upload memory made ahead, reused read buffers
   and the memory limit on shader compiling, among others.
