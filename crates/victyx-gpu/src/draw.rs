@@ -354,6 +354,9 @@ pub(crate) enum Prepare {
     Ready,
     MaskedOut,
     Dropped,
+    /// An indirect dispatch of the console's ray-tracing structure builder: the host builds the
+    /// structures itself (`crate::bvh`), so its work is done, not lost.
+    Replaced,
 }
 
 /// Diagnostics: the quad sample mask's counts ([`quad_report`]).
@@ -8955,7 +8958,8 @@ impl State {
             return Prepare::Dropped;
         }
         if crate::pipeline::is_builder(self.pipeline as This) {
-            return Prepare::Dropped;
+            crate::list::count_builder_replaced();
+            return Prepare::Replaced;
         }
         const DRAW: u32 = 0;
         const INDEXED: u32 = 1;
@@ -9130,6 +9134,7 @@ impl State {
         match prepared {
             Prepare::Ready => {}
             Prepare::MaskedOut => return Prepare::MaskedOut,
+            Prepare::Replaced => return Prepare::Replaced,
             Prepare::Dropped => {
                 why("prepare failed");
                 return Prepare::Dropped;

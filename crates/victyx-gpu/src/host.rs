@@ -3392,6 +3392,8 @@ fn card_memory_line([own, shared]: [[u64; 4]; 2]) -> String {
 /// - `indirect_dropped`: indirect executions not run (a signature the host cannot run, a record
 ///   or pipeline not ready, an indirect mesh dispatch); `unsupported_signatures`: of them, those
 ///   whose signature has more than one argument or cannot be read.
+/// - `rt_builder_replaced`: indirect dispatches of the console's ray-tracing structure builder,
+///   whose work the host's own builds do (`crate::bvh`); not in `indirect_dropped`.
 /// - `rt_left_out`: dispatches over ray-tracing structures left out (host side not ready, top
 ///   level not built yet, the first-entry hold).
 /// - `mesh_yz_ignored`: direct mesh dispatches with a y or z count over 1, run as x groups.
@@ -3405,9 +3407,10 @@ fn strict_line() {
     let [waited, waited_us, ran_out, passed, forced] = crate::queue::present_sync();
     tracing::info!(
         "  strict counters since the start: not_ready_skips {not_ready}, quad_variant_fallbacks {variants}, \
-         indirect_dropped {indirect}, unsupported_signatures {unsupported}, rt_left_out {}, mesh_yz_ignored {}, \
+         indirect_dropped {indirect}, unsupported_signatures {unsupported}, rt_builder_replaced {}, rt_left_out {}, mesh_yz_ignored {}, \
          presents_waited {waited}, present_wait_ms {:.1}, present_waits_over_2s {ran_out}, \
          waits_passed_unmet {passed}, forced_submissions {forced}",
+        crate::list::builder_replaced(),
         crate::rt::dispatches_left_out(),
         crate::list::mesh_yz_ignored(),
         waited_us as f64 / 1e3,

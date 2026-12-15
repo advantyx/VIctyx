@@ -3347,6 +3347,20 @@ fn count_indirect_dropped(unsupported: bool) {
     }
 }
 
+/// Indirect dispatches of the console's ray-tracing structure builder since the start: replaced
+/// by the host's own builds (`crate::bvh`), so neither dropped nor left out.
+static BUILDER_REPLACED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// One builder dispatch replaced ([`BUILDER_REPLACED`]).
+pub(crate) fn count_builder_replaced() {
+    BUILDER_REPLACED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// [`BUILDER_REPLACED`], for the frame-rate line.
+pub(crate) fn builder_replaced() -> u64 {
+    BUILDER_REPLACED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// [`INDIRECT_TOTAL`] for the frame-rate line: dropped since the start, and of them unsupported signatures.
 pub(crate) fn indirect_totals() -> [u64; 2] {
     INDIRECT_TOTAL.each_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed))
