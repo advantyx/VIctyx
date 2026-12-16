@@ -15,7 +15,7 @@ namespace VIctyx
     partial class Launcher
     {
         // (Choices of the window that are no part of a preset: how it updates, mods, the log window.)
-        static readonly string[] NotInPresets = { "Versions", "AutoUpdate", "CheckUpdates", "NoMods", "ShowLog", "Stay" };
+        static readonly string[] NotInPresets = { "Versions", "AutoUpdate", "CheckUpdates", "NoMods", "ShowLog", "Stay", "ScaleWindow" };
         const string UserKey = "user:";
 
         readonly List<KeyValuePair<string, Dictionary<string, object>>> userPresets = new List<KeyValuePair<string, Dictionary<string, object>>>();
@@ -65,7 +65,7 @@ namespace VIctyx
             var rb = new RadioButton { Style = (Style)window.FindResource("Preset"), GroupName = "preset", Tag = key };
             var inner = new StackPanel();
             inner.Children.Add(Text(name, 14.5, "Text", true));
-            var said = Text("Your preset. Right-click to delete it.", 12, "Dim", false);
+            var said = Text("Right-click to delete.", 12, "Dim", false);
             said.Margin = new Thickness(0, 4, 0, 0);
             inner.Children.Add(said);
             var values = userPresets.First(p => p.Key == name).Value;

@@ -52,15 +52,15 @@ namespace VIctyx
             var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             return new List<Stored>
             {
-                new Stored { Title = "Prepared shaders", Text = "Made again at the next start, which takes long (often 15 minutes or more).", Dir = System.IO.Path.Combine(data, "cache"), Clear = true,
-                    Warning = "Clear the prepared shaders? The next start prepares every shader again, which can take well over 15 minutes. Only worth it when told to, or to free space." },
-                new Stored { Title = "Saves and the game's settings", Text = "Never cleared here.", Dir = System.IO.Path.Combine(data, "data") },
-                new Stored { Title = "Save checkpoints", Text = "Below. The newest 10 are kept.", Dir = System.IO.Path.Combine(data, "checkpoints") },
-                new Stored { Title = "Logs", Text = "The session records are kept.", Dir = System.IO.Path.Combine(data, "logs"), Only = OldLog, Clear = true },
-                new Stored { Title = "The benchmark's copy of the saves", Text = "Made again at the next benchmark or tune.", Dir = System.IO.Path.Combine(data, "benchmark"), Clear = true },
-                new Stored { Title = "Update downloads", Text = "Left from the last update.", Dir = System.IO.Path.Combine(root, ".update"), Clear = true },
-                new Stored { Title = "AMD's shader cache", Text = "The graphics driver's own: it keeps it, and Windows' Disk Cleanup can clear it.", Dir = System.IO.Path.Combine(local, @"AMD\DxcCache") },
-                new Stored { Title = "NVIDIA's shader cache", Text = "The graphics driver's own: it keeps it, and Windows' Disk Cleanup can clear it.", Dir = System.IO.Path.Combine(local, @"NVIDIA\DXCache") },
+                new Stored { Title = "Shader cache", Text = "Rebuilt at the next start (15+ minutes).", Dir = System.IO.Path.Combine(data, "cache"), Clear = true,
+                    Warning = "Clear the shader cache? The next start rebuilds every shader, which can take over 15 minutes." },
+                new Stored { Title = "Saves and game settings", Text = null, Dir = System.IO.Path.Combine(data, "data") },
+                new Stored { Title = "Save checkpoints", Text = "Newest 10 kept.", Dir = System.IO.Path.Combine(data, "checkpoints") },
+                new Stored { Title = "Logs", Text = null, Dir = System.IO.Path.Combine(data, "logs"), Only = OldLog, Clear = true },
+                new Stored { Title = "Benchmark saves copy", Text = null, Dir = System.IO.Path.Combine(data, "benchmark"), Clear = true },
+                new Stored { Title = "Update downloads", Text = null, Dir = System.IO.Path.Combine(root, ".update"), Clear = true },
+                new Stored { Title = "AMD driver shader cache", Text = "Managed by the driver.", Dir = System.IO.Path.Combine(local, @"AMD\DxcCache") },
+                new Stored { Title = "NVIDIA driver shader cache", Text = "Managed by the driver.", Dir = System.IO.Path.Combine(local, @"NVIDIA\DXCache") },
             };
         }
 
@@ -84,7 +84,7 @@ namespace VIctyx
                 var line = letter + " " + (free >= 0 ? free + " GB free" : "free space unknown");
                 if (!drives.Contains(line)) drives.Add(line);
             }
-            Option(storageList, null, "Drives", string.Join("  ·  ", drives) + " (the game's, the data folder's, and Windows').", null);
+            Option(storageList, null, "Drives", string.Join("  ·  ", drives), null);
             foreach (var one in StoredParts())
             {
                 var part = one;
@@ -103,7 +103,7 @@ namespace VIctyx
                     var bytes = FolderBytes(part.Dir, part.Only);
                     window.Dispatcher.BeginInvoke((Action)delegate
                     {
-                        said.Text = (bytes == 0 ? "Empty" : Size(bytes)) + ". " + part.Text;
+                        said.Text = (bytes == 0 ? "Empty" : Size(bytes)) + (string.IsNullOrEmpty(part.Text) ? "" : "  ·  " + part.Text);
                         if (clear != null) clear.IsEnabled = bytes > 0;
                     });
                 });
@@ -220,13 +220,13 @@ namespace VIctyx
         void CheckpointsPart()
         {
             var sec = Section("Save checkpoints");
-            var make = new Button { Style = (Style)window.FindResource("Ghost"), Content = "Make one now", Height = 30, Margin = new Thickness(0, 0, 8, 0) };
+            var make = new Button { Style = (Style)window.FindResource("Ghost"), Content = "Back up now", Height = 30, Margin = new Thickness(0, 0, 8, 0) };
             make.Click += delegate
             {
                 var note = Find<TextBlock>("Note");
-                if (Process.GetProcessesByName("victyx-engine").Length > 0) { note.Text = "Close the game first: it may be writing a save."; note.Foreground = B("Warn"); note.ToolTip = note.Text; return; }
-                try { var made = Checkpoint("by-hand"); note.Text = made == null ? "There are no saves yet." : "Checkpoint made."; note.Foreground = B("Faint"); }
-                catch (Exception e) { note.Text = "The checkpoint was not made: " + e.Message; note.Foreground = B("Warn"); }
+                if (Process.GetProcessesByName("victyx-engine").Length > 0) { note.Text = "Close the game first."; note.Foreground = B("Warn"); note.ToolTip = note.Text; return; }
+                try { var made = Checkpoint("by-hand"); note.Text = made == null ? "No saves yet." : "Checkpoint made."; note.Foreground = B("Faint"); }
+                catch (Exception e) { note.Text = "Checkpoint failed: " + e.Message; note.Foreground = B("Warn"); }
                 note.ToolTip = note.Text;
                 CheckpointsShow();
             };
@@ -234,7 +234,7 @@ namespace VIctyx
             open.Click += delegate { try { Directory.CreateDirectory(CheckpointDir()); Process.Start(new ProcessStartInfo { FileName = CheckpointDir(), UseShellExecute = true }); } catch (Exception) { } };
             var both = new StackPanel { Orientation = Orientation.Horizontal };
             both.Children.Add(make); both.Children.Add(open);
-            Option(sec, null, "Your saves, kept", "A checkpoint is made before every update, and when you press the button. Put back returns the saves of then; the saves of now are kept in a checkpoint first.", both);
+            Option(sec, null, "Save backups", "Made before every update. Restoring backs up your current saves first.", both);
             checkpointList = sec;
         }
 
@@ -252,8 +252,8 @@ namespace VIctyx
             {
                 var f = one;
                 var why = System.Text.RegularExpressions.Regex.Match(f.Name, @"^saves-\d{4}-\d\d-\d\d-\d{6}-?(.*?)(-\d+)?\.zip$").Groups[1].Value;
-                var words = why == "by-hand" ? "made by hand" : why.StartsWith("before-") ? why.Replace('-', ' ') : why == "" ? "" : why.Replace('-', ' ');
-                var back = new Button { Style = (Style)window.FindResource("Ghost"), Content = "Put back", Height = 30, MinWidth = 90 };
+                var words = why == "by-hand" ? "manual" : why.StartsWith("before-") ? why.Replace('-', ' ') : why == "" ? "" : why.Replace('-', ' ');
+                var back = new Button { Style = (Style)window.FindResource("Ghost"), Content = "Restore", Height = 30, MinWidth = 90 };
                 back.Click += delegate { PutBack(f.FullName); };
                 Option(checkpointList, null, f.LastWriteTime.ToString("ddd d MMM yyyy, HH:mm", Inv), Size(f.Length) + (words != "" ? ", " + words : "") + ".", back);
             }
@@ -298,7 +298,7 @@ namespace VIctyx
                 if (undone)
                     foreach (var d in new[] { fresh, old })
                         try { if (Directory.Exists(d) && (d == fresh || !Directory.EnumerateFileSystemEntries(d).Any())) Directory.Delete(d, true); } catch (Exception) { }
-                note.Text = "The saves were not put back: " + e.Message + (undone ? " Your saves are as they were." : " Your saves of now are in the newest checkpoint; put that one back.");
+                note.Text = "Restore failed: " + e.Message + (undone ? " Your saves are unchanged." : " Restore the newest backup to undo.");
                 note.Foreground = B("Warn");
                 note.ToolTip = note.Text;
                 CheckpointsShow();
@@ -308,7 +308,7 @@ namespace VIctyx
             var left = false;
             foreach (var d in new[] { old, fresh })
                 try { if (Directory.Exists(d)) Directory.Delete(d, true); } catch (Exception) { left = true; }
-            note.Text = "Saves put back." + (left ? " A folder beside them could not be removed: " + old + "." : "");
+            note.Text = "Saves restored." + (left ? " Couldn't remove " + old + "." : "");
             note.Foreground = B("Faint");
             note.ToolTip = note.Text;
             CheckpointsShow();

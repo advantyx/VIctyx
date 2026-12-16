@@ -32,7 +32,7 @@
             <CheckBox x:Name="Experimental" DockPanel.Dock="Right" Style="{DynamicResource Switch}" IsChecked="False" VerticalAlignment="Center"/>
             <StackPanel>
               <TextBlock Text="Experimental builds" Foreground="{DynamicResource Text}"/>
-              <TextBlock Text="New speed-ups and fixes sooner, tested for less time. Changeable under Updates." Foreground="{DynamicResource Faint}" FontSize="12" TextWrapping="Wrap" Margin="0,3,16,0"/>
+              <TextBlock Text="Newer and less tested." Foreground="{DynamicResource Faint}" FontSize="12" TextWrapping="Wrap" Margin="0,3,16,0"/>
             </StackPanel>
           </DockPanel>
         </StackPanel>

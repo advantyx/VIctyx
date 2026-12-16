@@ -5,8 +5,10 @@
 // Command line (for checks): --state <file>  --pretend "ram=32;vram=8;card=Name;display=1920x1080"
 //                            --print <file>   (writes what Launch would start, starts nothing)
 //                            --picture <png>  (draws the window to a picture, shows nothing; --height <px>,
-//                             --scroll <px>, --tab "<name>;<name>", --open "<group>;<group>")
+//                             --width <px>, --scale 1 (scaled with the window), --scroll <px>, --tab "<name>;<name>", --open "<group>;<group>")
 //                            --report <zip>   (writes the report the Save report button would)
+//                            --mod-check "<id>:<step>;..." --said <file>  (Get mods' install, update, off, on and remove,
+//                             with --mods-feed <file>, --mod-releases <folder>, --mod-files <folder>; steps run in turn)
 //                            --checkpoint <file>, --put-back <zip>  (as Make one now and Put back would, without
 //                             asking; the checkpoint made, or what the note says, written to the file / --said <file>)
 //                            --go 1           (presses Launch once the window is up)
@@ -207,15 +209,15 @@ namespace VIctyx
             if (pc.Card != "") what.Add(pc.Card + (pc.Vram > 0 ? " (" + pc.Vram + " GB)" : ""));
             if (pc.Width > 0) what.Add(pc.Width + "x" + pc.Height);
             if (what.Count > 0) say.Add(string.Join("  ·  ", what) + ".");
-            if (pc.Ram > 0 && pc.Ram < 24) { advicePreset = "Memory"; adviceWarn = true; say.Add("Under 24 GB of RAM: close other programs before playing."); }
-            if (pc.Vram > 0 && pc.Vram < 7) { advicePreset = "Small"; adviceWarn = true; say.Add("Cards under 8 GB will likely run out of memory."); }
-            else if (pc.Vram > 0 && pc.Vram < 10) { advicePreset = "Small"; say.Add("8 GB card: the 8 GB card preset fits it."); }
-            else if (pc.Vram > 0 && pc.Vram < 14) { if (advicePreset == "Best") advicePreset = "Memory"; say.Add("Under 14 GB of video memory: Low memory fits it."); }
-            if (pc.Card != "" && !Regex.IsMatch(pc.Card, "Radeon|AMD|GeForce|NVIDIA")) { adviceWarn = true; say.Add("This graphics card has not been tried."); }
-            if (SmallCpu()) say.Add("A CPU of " + pc.Threads + " threads: the help for 6-core CPUs is ticked.");
-            if (TooOldCard()) { adviceWarn = true; say.Add("This card is too old for the game: it has no mesh shaders."); }
-            else if (NoRtCard()) say.Add("This card has no ray tracing hardware: rays are traced in shaders instead, which is slow.");
-            if (SchedulingOff()) say.Add("Hardware-accelerated GPU scheduling is off in Windows (Settings, System, Display, Graphics): turning it on can help frame pacing.");
+            if (pc.Ram > 0 && pc.Ram < 24) { advicePreset = "Memory"; adviceWarn = true; say.Add("Under 24 GB RAM: close other programs."); }
+            if (pc.Vram > 0 && pc.Vram < 7) { advicePreset = "Small"; adviceWarn = true; say.Add("Under 8 GB of video memory: likely to run out."); }
+            else if (pc.Vram > 0 && pc.Vram < 10) { advicePreset = "Small"; say.Add("Use the 8 GB card preset."); }
+            else if (pc.Vram > 0 && pc.Vram < 14) { if (advicePreset == "Best") advicePreset = "Memory"; say.Add("Use the Low memory preset."); }
+            if (pc.Card != "" && !Regex.IsMatch(pc.Card, "Radeon|AMD|GeForce|NVIDIA")) { adviceWarn = true; say.Add("Untested graphics card."); }
+            if (SmallCpu()) say.Add(pc.Threads + "-thread CPU: 6-core fix on.");
+            if (TooOldCard()) { adviceWarn = true; say.Add("Unsupported card: no mesh shaders."); }
+            else if (NoRtCard()) say.Add("No ray tracing hardware: expect low frame rates.");
+            if (SchedulingOff()) say.Add("Hardware-accelerated GPU scheduling is off (Windows Settings > Display > Graphics). Turning it on can smooth frame pacing.");
             adviceLine = string.Join(" ", say);
         }
 
@@ -276,7 +278,7 @@ namespace VIctyx
                     said.Text = "Raising…";
                     if (p != null) { p.EnableRaisingEvents = true; p.Exited += delegate { window.Dispatcher.BeginInvoke(check); }; }
                 }
-                catch (System.ComponentModel.Win32Exception) { said.Text = "Not changed: Administrator rights were not given."; }
+                catch (System.ComponentModel.Win32Exception) { said.Text = "Not changed: no administrator rights."; }
             };
             check();
         }
@@ -295,8 +297,8 @@ namespace VIctyx
                 var now = HeapMb(text);
                 window.Dispatcher.BeginInvoke((Action)delegate
                 {
-                    if (now < 0) { said.Text = "Could not be read (an older NVIDIA driver?)."; button.Visibility = Visibility.Collapsed; return; }
-                    said.Text = now >= mb ? now + " MB: enough for this game." : (now == 512 ? "The driver's 512 MB" : now + " MB") + ": a larger heap keeps more compiled shaders and cuts stutter. Asks for Administrator.";
+                    if (now < 0) { said.Text = "Unknown (older driver?)."; button.Visibility = Visibility.Collapsed; return; }
+                    said.Text = now >= mb ? now + " MB." : now + " MB. Raising it reduces stutter (needs administrator).";
                     button.Visibility = now >= mb ? Visibility.Collapsed : Visibility.Visible;
                 });
             });
@@ -488,7 +490,7 @@ namespace VIctyx
                 };
                 Option(body, null, s.Title, s.Text, c);
             }
-            if (body.Children.Count == 0) body.Children.Add(Text("These appear after the game has been started once.", 12, "Dim", false));
+            if (body.Children.Count == 0) body.Children.Add(Text("Start the game once to see these.", 12, "Dim", false));
         }
 
         // --- The report -----------------------------------------------------------------------------------------
@@ -558,7 +560,7 @@ namespace VIctyx
             var ask = new SaveFileDialog { FileName = "VIctyx-report-" + DateTime.Now.ToString("yyyy-MM-dd", Inv) + ".zip", Filter = "Zip file|*.zip", InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) };
             if (ask.ShowDialog(window) != true) return;
             var note = Find<TextBlock>("Note");
-            try { WriteReport(ask.FileName); note.Text = "Report saved. Look through it before you post it."; note.Foreground = B("Faint"); }
+            try { WriteReport(ask.FileName); note.Text = "Report saved. Check it before posting."; note.Foreground = B("Faint"); }
             catch (Exception e) { note.Text = "The report was not saved: " + e.Message; note.Foreground = B("Warn"); }
             note.ToolTip = note.Text;
         }
@@ -649,12 +651,12 @@ namespace VIctyx
             // (Picks by index: Console 0 Series X, 1 Series S; Upscaler 0 automatic, 1 off, 2 FSR, 3 DLSS;
             // Scale 0 automatic ... 6 ultra performance; FsrVersion 0 automatic, 1 3.1, 2 4; Texture 0 full,
             // 1 medium, 2 low.)
-            presets.Add(new Preset("Best", "Performance", "", "Highest frame rate. FSR 3.1 from half the size.", S(0, 0, 5, 1, 0, 0)));
-            presets.Add(new Preset("Balanced", "Balanced", "", "A cleaner picture for a few frames less.", S(0, 0, 4, 0, 0, 0)));
-            presets.Add(new Preset("Sharp", "Quality", "", "Sharpest upscaled picture.", S(0, 0, 3, 0, 0, 0)));
-            presets.Add(new Preset("Native", "Native", "", "No upscaler. Slowest.", S(0, 1, 0, 0, 0, 0)));
-            presets.Add(new Preset("Memory", "Low memory", "", "10 to 12 GB cards, or under 24 GB of RAM.", S(1, 0, 0, 1, 0, 0)));
-            presets.Add(new Preset("Small", "8 GB card", "", "Low memory, with lighter textures.", S(1, 0, 0, 1, 1, 3000)));
+            presets.Add(new Preset("Best", "Performance", "", "Highest frame rate.", S(0, 0, 5, 1, 0, 0)));
+            presets.Add(new Preset("Balanced", "Balanced", "", "Sharper, a few frames slower.", S(0, 0, 4, 0, 0, 0)));
+            presets.Add(new Preset("Sharp", "Quality", "", "Sharpest with upscaling.", S(0, 0, 3, 0, 0, 0)));
+            presets.Add(new Preset("Native", "Native", "", "No upscaling. Slowest.", S(0, 1, 0, 0, 0, 0)));
+            presets.Add(new Preset("Memory", "Low memory", "", "10-12 GB cards or under 24 GB RAM.", S(1, 0, 0, 1, 0, 0)));
+            presets.Add(new Preset("Small", "8 GB card", "", "Low memory with lighter textures.", S(1, 0, 0, 1, 1, 3000)));
             presets.Add(new Preset("Custom", "Custom", "", "", new Dictionary<string, int>()));
             foreach (var p in presets)
             {
@@ -683,65 +685,65 @@ namespace VIctyx
             Page("Main");
             var sec = Section("Game");
             gameBox = Field(250, 0);
-            Option(sec, null, "Game folder", "Where your copy of the game is.", FolderRow(gameBox, "The folder that holds game_scarlett_master.exe"));
+            Option(sec, null, "Game folder", null, FolderRow(gameBox, "The folder with game_scarlett_master.exe"));
 
             sec = Section("Performance");
-            Option(sec, null, "Upscaler", "Renders smaller, then sharpens up to your window. The biggest gain here.", Pick("Upscaler", new[] { "Automatic", "Off", "AMD FSR", "NVIDIA DLSS" }, 150));
-            Option(sec, null, "Render size", "Smaller is faster but softer. Automatic keeps the one set in the game's F10 menu.", Pick("Scale", new[] { "Automatic", "Native", "Ultra quality", "Quality", "Balanced", "Performance", "Ultra performance" }, 170));
-            Option(sec, null, "Window size", "Automatic fits your screen.", Pick("Resolution", WindowSizes, 170));
+            Option(sec, null, "Upscaler", null, Pick("Upscaler", new[] { "Automatic", "Off", "AMD FSR", "NVIDIA DLSS" }, 150));
+            Option(sec, null, "Render size", "Automatic uses the in-game setting (F10).", Pick("Scale", new[] { "Automatic", "Native", "Ultra quality", "Quality", "Balanced", "Performance", "Ultra performance" }, 170));
+            Option(sec, null, "Window size", null, Pick("Resolution", WindowSizes, 170));
             Option(sec, null, "Frame-rate cap", null, Pick("Rate", new[] { "60", "40", "30" }, 90));
-            Option(sec, "Fg", "Frame generation", "Smoother motion, slightly more input delay.", null);
-            Option(sec, "RaysOff", "Ray tracing off", "May help weak cards most. Ray-traced reflections, shadows and light go missing.", null);
-            Option(sec, null, "Console profile", "Series S is lighter on memory.", Pick("Console", new[] { "Series X (4K)", "Series S (1080p)" }, 170));
-            Option(sec, null, "Texture quality", "Lower it if your graphics card runs out of memory.", Pick("Texture", new[] { "Full", "Medium", "Low" }, 150));
+            Option(sec, "Fg", "Frame generation", "Adds input delay.", null);
+            Option(sec, "RaysOff", "Ray tracing off", null, null);
+            Option(sec, null, "Console profile", "Series S uses less memory.", Pick("Console", new[] { "Series X (4K)", "Series S (1080p)" }, 170));
+            Option(sec, null, "Texture quality", null, Pick("Texture", new[] { "Full", "Medium", "Low" }, 150));
 
             Page("Display and controls");
             sec = Section("Display");
-            Option(sec, "Borderless", "Borderless full screen", "Faster than a window as large as your screen: 49 FPS against 41 at 4K on an RX 7900 XTX.", null);
+            Option(sec, "Borderless", "Borderless full screen", "Faster than windowed.", null);
             Option(sec, "Hdr", "HDR", null, null);
-            Option(sec, "Overlay", "Performance overlay", "F9 cycles small, medium, large and off.", null);
+            Option(sec, "Overlay", "Performance overlay", "F9 changes its size.", null);
             sec = Section("Controls");
-            trueKeysRow = Option(sec, null, "truekeys is installed", "It handles keyboard and mouse, so the options below are off. Remove it under Add-ons.", null);
-            Option(sec, "KBM", "Keyboard and mouse", "Off uses a controller when one is connected.", null);
+            trueKeysRow = Option(sec, null, "truekeys is installed", "It handles keyboard and mouse. Remove it under Add-ons to use the options below.", null);
+            Option(sec, "KBM", "Keyboard and mouse", "Off uses a controller.", null);
             sens = Field(64, 0);
-            rows["Sens"] = Option(sec, null, "Mouse sensitivity", "0 is the default.", sens);
+            rows["Sens"] = Option(sec, null, "Mouse sensitivity", "Default: 0", sens);
             Option(sec, "InvertY", "Invert mouse Y", null, null);
 
             // Measured gains on other hardware than the PC they were found on: ticked on a first start where
             // this PC is of that kind (`OtherHardware`), each also a switch of its own. A line says on what PC
             // a gain was measured, and nothing where it was not.
             Page("Advanced");
-            sec = Section("Performance on your hardware: each helps some PCs, and the line under it says which");
-            Option(sec, null, "FSR version", "AMD FSR: 3.1 is faster, 4 is sharper.", Pick("FsrVersion", new[] { "Automatic", "3.1", "4" }, 120));
-            Option(sec, "AntiLag", "AMD Anti-Lag 2", "Less input delay. Radeon only, not with frame generation.", null);
+            sec = Section("Performance");
+            Option(sec, null, "FSR version", "3.1 is faster, 4 is sharper.", Pick("FsrVersion", new[] { "Automatic", "3.1", "4" }, 120));
+            Option(sec, "AntiLag", "AMD Anti-Lag 2", "Radeon only. Not with frame generation.", null);
             // (The NVIDIA heap row goes here once the PC is read.)
             heapSlot = new StackPanel();
             sec.Children.Add(heapSlot);
-            Option(sec, "FewCores", "Help for 6-core CPUs", "May remove long freezes on CPUs with 6 cores or fewer. On one 8 GB laptop the longest freeze went from 7 seconds to a quarter of one.", null);
-            Option(sec, "QuickShaders", "Fewer shader hitches", "May cut hitches on slower CPUs and in the first hours. On one PC the longest frame went from 96 to 70 ms. An object may appear a moment late, once.", null);
-            Option(sec, "AudioWorker", "Sound decoding on its own threads", "May stop crackling sound on busy CPUs with 6 cores or fewer.", null);
-            Option(sec, "DetailByRender", "Detail distance follows upscaling", "May help when the game renders below 1440p. Distant models turn simple sooner.", null);
-            Option(sec, "AsyncCompute", "Compute beside graphics", "May help Radeon cards. Deep tune measures it on this PC.", null);
-            Option(sec, "FloatForms", "Shorter float maths in shaders", "May help when the GPU is the bottleneck. Same picture. Every shader is prepared again once, which takes long.", null);
-            Option(sec, "LightFx", "Lighter effects", "For weak cards. Leaves out volumetric fog, ambient occlusion, cloud and far shadows, skin detail and depth of field.", null);
-            Option(sec, "NoRt", "Card without ray tracing", "Lets GTX 16 cards start. Slow, and not yet tried on such a card.", null);
+            Option(sec, "FewCores", "6-core CPU fix", "For long freezes on 6 cores or fewer.", null);
+            Option(sec, "QuickShaders", "Fewer shader hitches", "For slower CPUs. Objects may pop in late, once.", null);
+            Option(sec, "AudioWorker", "Separate audio threads", "For crackling sound on 6 cores or fewer.", null);
+            Option(sec, "DetailByRender", "Detail distance follows render size", "Below 1440p, distant detail drops sooner.", null);
+            Option(sec, "AsyncCompute", "Async compute", "For Radeon cards.", null);
+            Option(sec, "FloatForms", "Faster shader math", "Same picture. Rebuilds all shaders once (slow).", null);
+            Option(sec, "LightFx", "Lighter effects", "Drops fog, ambient occlusion, far shadows, skin detail and depth of field.", null);
+            Option(sec, "NoRt", "No ray tracing card", "For GTX 16 cards. Slow, untested.", null);
 
-            sec = Section("Memory: only if the game runs out (0 is automatic)");
+            sec = Section("Memory (0 = automatic)");
             stream = Field(64, 0);
-            Option(sec, null, "Streaming budget (MB)", "Lower may help PCs with 16 GB of RAM.", stream);
+            Option(sec, null, "Streaming budget (MB)", "Lower for 16 GB RAM.", stream);
             card = Field(64, 0);
-            Option(sec, null, "Video memory budget (MB)", "Lower may help cards with 8 GB or less.", card);
+            Option(sec, null, "Video memory budget (MB)", "Lower for 8 GB cards.", card);
 
-            sec = Section("Extra settings: NAME=value, one per line");
+            sec = Section("Extra settings (NAME=value, one per line)");
             more = Field(560, 62); more.HorizontalAlignment = HorizontalAlignment.Left; more.Margin = new Thickness(0, 8, 0, 10);
             sec.Children.Add(more);
 
             Page("Picture");
-            var picture = Section("The settings the game shows under F10");
+            var picture = Section("In-game settings (F10)");
             GameSettingsWhenShown("Picture", picture, "picture", null);
 
             Page("Graphics");
-            var quality = Section("The game's own quality settings, also under F10. Not all of them have been checked");
+            var quality = Section("In-game quality settings (F10, untested)");
             for (var k = 0; k < Kinds.Length; k++)
             {
                 var kind = k;
@@ -750,20 +752,22 @@ namespace VIctyx
 
             AddOnsPage();
             ModsPage();
+            ModBrowserPage();
             SessionsPage();
             UpdatesPage();
 
             Page("Files");
             sec = Section(null);
             savesBox = Field(250, 0);
-            Option(sec, null, "Import saves from", "Copied once from an earlier build.", FolderRow(savesBox, "The 7952987A folder of an earlier build"));
+            Option(sec, null, "Import saves from", "Copied once.", FolderRow(savesBox, "The 7952987A folder of an older build"));
             dataBox = Field(250, 0);
-            Option(sec, null, "Data folder", "Where saves and the cache go.", FolderRow(dataBox, "Where VIctyx keeps saves, settings and its cache"));
+            Option(sec, null, "Data folder", "Saves and shader cache.", FolderRow(dataBox, "Where VIctyx keeps saves, settings and its cache"));
             Option(sec, "ShowLog", "Show the log window", null, null);
             Option(sec, "Stay", "Keep the launcher open", null, null);
+            Option(sec, "ScaleWindow", "Scale with window size", null, null);
             var report = new Button { Style = (Style)window.FindResource("Ghost"), Content = "Save report", Height = 30 };
             report.Click += delegate { SaveReport(); };
-            Option(sec, null, "Report a problem", "Puts the logs, your settings, your PC's parts and the last sessions in one zip for a bug report. Your name and folders are taken out, and nothing is sent. Sessions also has Copy summary.", report);
+            Option(sec, null, "Report a problem", "Zips logs, settings and PC specs for a bug report. Personal details removed. Nothing is sent.", report);
             StoragePart();
 
 
@@ -776,6 +780,7 @@ namespace VIctyx
             if (loading) return;
             // (Not a setting of the picture or the speed: the preset stays.)
             if (key == "NoMods") { Update(); return; }
+            if (key == "ScaleWindow" || key == "Stay" || key == "ShowLog") { WindowScale(); return; }
             if (key == "Versions" || key == "AutoUpdate" || key == "CheckUpdates")
             {
                 if (key == "Versions") { found = null; updateText = ""; }
@@ -925,10 +930,10 @@ namespace VIctyx
             var data = DataDir();
             bool prepared = false;
             try { prepared = Directory.Exists(System.IO.Path.Combine(data, @"cache\pipelines")) && Directory.EnumerateFileSystemEntries(System.IO.Path.Combine(data, @"cache\pipelines")).Any(); } catch (Exception) { }
-            if (!prepared) say.Add("First start: every shader is prepared once at the title screen. It can take well over 15 minutes.");
+            if (!prepared) say.Add("First start builds shaders at the title screen. This can take over 15 minutes.");
             long system = FreeGb(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)), own = FreeGb(data);
-            if (system >= 0 && system < (prepared ? 2 : 10)) say.Add("Only " + system + " GB free on the Windows drive, where the graphics driver keeps shaders.");
-            if (own >= 0 && own < (prepared ? 5 : 20)) say.Add("Only " + own + " GB free on the drive of the data folder.");
+            if (system >= 0 && system < (prepared ? 2 : 10)) say.Add("Only " + system + " GB free on the Windows drive (driver shader cache).");
+            if (own >= 0 && own < (prepared ? 5 : 20)) say.Add("Only " + own + " GB free on the data folder's drive.");
             return say;
         }
 
@@ -956,19 +961,19 @@ namespace VIctyx
             problem = "";
             var notes = new List<string>();
             var gameDir = GameDir();
-            if (gameDir == "") problem = "Choose your game folder first (Game folder, at the top).";
+            if (gameDir == "") problem = "Choose the game folder.";
             else if (!File.Exists(System.IO.Path.Combine(gameDir, "game_scarlett_master.exe"))) problem = "No game_scarlett_master.exe in " + gameDir + ".";
-            else if (addOns.Any(a => a.Busy)) problem = "Wait for the add-on to finish.";
-            else if (updating.Busy) problem = "Wait for the update, or cancel it under Updates.";
-            if (victyx == "") problem = "victyx-engine.exe is missing: it belongs in the bin folder next to this launcher.";
+            else if (addOns.Any(a => a.Busy)) problem = "Add-on installing...";
+            else if (updating.Busy) problem = "Update in progress.";
+            if (victyx == "") problem = "victyx-engine.exe is missing from the bin folder.";
             var saves = savesBox.Text.Trim().TrimEnd('\\');
             if (saves != "" && !Directory.Exists(System.IO.Path.Combine(saves, "saves"))) notes.Add("No saves in " + saves + ".");
             notes.AddRange(BeforeStart());
             int up = picks["Upscaler"].SelectedIndex;
-            if (up == 2 && FsrDir() == "") notes.Add("AMD FSR is not installed: see Add-ons.");
-            if (up == 3 && DlssDir() == "") notes.Add("NVIDIA DLSS is not installed: see Add-ons.");
-            if (up == 0 && FsrDir() == "" && DlssDir() == "") notes.Add("No upscaler is installed, which costs much speed: see Add-ons.");
-            if (On("Fg")) notes.Add("Frame generation is on: the frame-rate counter includes generated frames.");
+            if (up == 2 && FsrDir() == "") notes.Add("AMD FSR not installed (Add-ons).");
+            if (up == 3 && DlssDir() == "") notes.Add("NVIDIA DLSS not installed (Add-ons).");
+            if (up == 0 && FsrDir() == "" && DlssDir() == "") notes.Add("No upscaler installed (Add-ons).");
+            if (On("Fg")) notes.Add("Frame generation on: FPS counts generated frames.");
 
             var note = Find<TextBlock>("Note");
             if (problem != "") { note.Text = problem; note.Foreground = B("Warn"); }
@@ -976,7 +981,7 @@ namespace VIctyx
             else if (adviceLine != "" && adviceWarn) { note.Text = adviceLine; note.Foreground = B("Warn"); }
             // (What the PC is, then how the last session ran on it.)
             else if (adviceLine != "" || LastSession() != "") { note.Text = (adviceLine + "\n" + LastSession()).Trim(); note.Foreground = B("Faint"); }
-            else { note.Text = "The first start prepares shaders and can take several minutes."; note.Foreground = B("Faint"); }
+            else { note.Text = "First start builds shaders and can take several minutes."; note.Foreground = B("Faint"); }
             note.ToolTip = note.Text;
             Find<Button>("GoButton").IsEnabled = problem == "";
             // (Settings changed: the checks before a start are made again.)
@@ -1006,11 +1011,38 @@ namespace VIctyx
             st["More"] = more.Text; st["Game"] = GameDir(); st["Saves"] = savesBox.Text.Trim(); st["Data"] = dataBox.Text.Trim();
             st["Preset"] = CurrentPreset(); st["UpscalerAsked"] = upscalerAsked; st["VersionsAsked"] = versionsAsked;
             st["UserPresets"] = UserPresetsState();
+            WindowSizeSave(st);
             foreach (var kv in picks) st[kv.Key] = kv.Value.SelectedIndex;
             foreach (var kv in checks) st[kv.Key] = kv.Value.IsChecked == true;
             var dir = System.IO.Path.GetDirectoryName(stateFile);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(stateFile, new JavaScriptSerializer().Serialize(st), new UTF8Encoding(false));
+            WritePatiently(stateFile, new JavaScriptSerializer().Serialize(st));
+        }
+
+        // Writes `text` beside `file` and then puts it in its place, tried again for about 2 s while another program
+        // holds `file` open for a moment (an antivirus, a backup or the search index reading it right after a write):
+        // Windows refuses the replacement until it is closed. A write cut short never takes the old file's place.
+        // (After Mandy's launcher.)
+        internal static void WritePatiently(string file, string text)
+        {
+            var part = file + ".part";
+            File.WriteAllText(part, text, new UTF8Encoding(false));
+            for (int tried = 1; ; tried++)
+            {
+                try
+                {
+                    if (File.Exists(file)) File.Replace(part, file, null, true); else File.Move(part, file);
+                    return;
+                }
+                catch (Exception e)
+                {
+                    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+                    var code = e.HResult & 0xFFFF;
+                    var held = e is UnauthorizedAccessException || code == 5 || code == 32 || code == 33;
+                    if (!held || tried >= 20) { try { File.Delete(part); } catch (Exception) { } throw; }
+                    System.Threading.Thread.Sleep(100);
+                }
+            }
         }
 
         string ReadState()
@@ -1048,6 +1080,7 @@ namespace VIctyx
             upscalerAsked = str("UpscalerAsked") == "True";
             versionsAsked = str("VersionsAsked") == "True";
             UserPresetsRead(have);
+            savedSize = str("WindowSize");
             var preset = str("Preset");
             return preset != null && presetButtons.ContainsKey(preset) ? preset : "Custom";
         }
@@ -1144,7 +1177,7 @@ namespace VIctyx
             return string.Join(Environment.NewLine, kept.Take(6).Select(p => p[0].Substring(5) + "   " + p[2] + " fps" + (p[3] != "" ? " (1% low " + p[3] + ")" : "") + "   " + p[1]));
         }
 
-        const string BenchTip = "Measures these settings on a lap of the city, about four minutes. It runs on a copy of your saves: load your game as usual, the lap starts by itself, and nothing done in it reaches your own saves.";
+        const string BenchTip = "A 4-minute city lap with these settings, on a copy of your saves. Load your game; the lap starts by itself.";
 
         void BenchmarkTip()
         {
@@ -1220,7 +1253,7 @@ namespace VIctyx
         // where both of its laps beat both of the other's and the gain is at least 1.5% (as VICTYX_TUNE judges).
         // A row: the option, its words, what "on" sets.
         static readonly string[][] Restartable = {
-            new[] { "AsyncCompute", "Compute beside graphics", "VICTYX_ASYNC_COMPUTE=1;VICTYX_SUBRENDER_WORKERS=5;VICTYX_TITLE_ASYNC_COMPUTE=1" },
+            new[] { "AsyncCompute", "Async compute", "VICTYX_ASYNC_COMPUTE=1;VICTYX_SUBRENDER_WORKERS=5;VICTYX_TITLE_ASYNC_COMPUTE=1" },
         };
         const double DeepLeastGain = 1.5;
 
@@ -1255,7 +1288,7 @@ namespace VIctyx
             {
                 // (truekeys drops a controller's input, the script's too: the game would wait at its title screen.)
                 var note = Find<TextBlock>("Note");
-                note.Text = "Deep tune plays with a controller, which truekeys blocks. Remove truekeys under Add-ons first.";
+                note.Text = "Deep tune needs truekeys removed (Add-ons).";
                 note.Foreground = B("Warn"); note.ToolTip = note.Text;
                 return;
             }
@@ -1372,7 +1405,7 @@ namespace VIctyx
             MarkStart(with);
             started = Process.Start(psi);
             startedAt = DateTime.Now;
-            note.Text = deepSide != null ? "Deep tune: start " + (deepDone.Count + 1) + " of " + (deepDone.Count + deepToRun.Count + 1) + ". The game plays by itself; leave the pad and keyboard alone." : tune ? "Tune: load your game as usual. " + TuneLaps() + " laps follow by themselves (about " + TuneMinutes() + " minutes); close the game after the last, and what was faster is kept here." : benchmark ? "Benchmark: load your game as usual. The lap starts by itself and its result is shown at its end and here." : "Starting…";
+            note.Text = deepSide != null ? "Deep tune: start " + (deepDone.Count + 1) + " of " + (deepDone.Count + deepToRun.Count + 1) + ". Plays by itself: don't touch the controls." : tune ? "Tune: load your game. " + TuneLaps() + " laps run by themselves (about " + TuneMinutes() + " minutes). Close the game after the last." : benchmark ? "Benchmark: load your game. The lap starts by itself." : "Starting…";
             note.Foreground = B("Faint");
             if (!On("Stay")) window.Hide();
             // Watch the first half minute: a start that fails comes back here with the reason. (A benchmark is
@@ -1420,9 +1453,9 @@ namespace VIctyx
                             if (said.Count > 0) { result = "Tuned for this PC: " + string.Join("; ", said) + "."; SaveState(); Update(); }
                         }
                         catch (Exception) { result = ""; }
-                        if (result == "") result = "The tuning laps were closed before the last one ended: nothing changed.";
+                        if (result == "") result = "Tuning stopped early. Nothing changed.";
                     }
-                    note.Text = result != "" ? result : "The benchmark was closed before its lap ended: no result.";
+                    note.Text = result != "" ? result : "Benchmark stopped early. No result.";
                     note.Foreground = B(result != "" ? "Faint" : "Warn"); note.ToolTip = note.Text;
                     window.Show(); window.Activate();
                 }
@@ -1684,6 +1717,7 @@ namespace VIctyx
                 return 0;
             }
             if (opts.ContainsKey("report")) { WriteReport(opts["report"]); return 0; }
+            if (opts.ContainsKey("mod-check")) return ModCheck(opts["mod-check"], opts["said"]);
             if (opts.ContainsKey("checkpoint")) { File.WriteAllText(opts["checkpoint"], Checkpoint("by-hand") ?? "none"); return 0; }
             if (opts.ContainsKey("put-back"))
             {
@@ -1745,6 +1779,9 @@ namespace VIctyx
                 window.WindowStartupLocation = WindowStartupLocation.Manual; window.Left = -5000; window.Top = -5000;
                 window.ShowInTaskbar = false; window.ShowActivated = false;
                 if (opts.ContainsKey("height")) window.Height = double.Parse(opts["height"], Inv);
+                if (opts.ContainsKey("width")) window.Width = double.Parse(opts["width"], Inv);
+                if (opts.ContainsKey("scale")) { checks["ScaleWindow"].IsChecked = opts["scale"] == "1"; }
+                WindowScale();
                 window.Show();
                 foreach (var name in turn.Skip(1))
                 {
@@ -1759,6 +1796,7 @@ namespace VIctyx
             }
 
             try { window.Icon = Mark(64); } catch { }
+            WindowSizeBegin();
             Find<Grid>("Header").MouseLeftButtonDown += delegate { try { window.DragMove(); } catch { } };
             Find<Button>("MinButton").Click += delegate { window.WindowState = WindowState.Minimized; };
             Find<Button>("CloseButton").Click += delegate { window.Close(); };
@@ -1829,33 +1867,49 @@ namespace VIctyx
             };
             shape();
             b.SizeChanged += delegate { shape(); };
-            if (b.BorderThickness.Left > 0 && b.BorderBrush != null)
-            {
-                var layer = System.Windows.Documents.AdornerLayer.GetAdornerLayer(b);
-                if (layer != null) layer.Add(new Cuts(b, tl, br));
-            }
+            // The outline along the cuts is drawn inside the box, over its content, so it moves with the box. (An
+            // adorner did not: below a scrolled list's visible part, the layer left it at the list's corner.) Also on
+            // a box with no outline yet: a focus or hover trigger may give it one later.
+            var inner = b.Child;
+            var holder = new Grid();
+            b.Child = holder;
+            if (inner != null) holder.Children.Add(inner);
+            holder.Children.Add(new Cuts(b, tl, br));
         }
 
-        // The outline along a plate's cuts, which its clip takes off the box's own.
-        class Cuts : System.Windows.Documents.Adorner
+        // The outline along a plate's cuts, which its clip takes off the box's own: laid over the whole box, its
+        // padding and outline included.
+        class Cuts : FrameworkElement
         {
             readonly Border b;
             readonly double tl, br;
 
-            public Cuts(Border b, double tl, double br) : base(b)
+            public Cuts(Border b, double tl, double br)
             {
                 this.b = b;
                 this.tl = tl;
                 this.br = br;
                 IsHitTestVisible = false;
-                // (The layer above keeps drawing an outline whose box is on a hidden page.)
-                Visibility = b.IsVisible ? Visibility.Visible : Visibility.Hidden;
-                b.IsVisibleChanged += delegate { Visibility = b.IsVisible ? Visibility.Visible : Visibility.Hidden; };
+                Reach();
+                // (A trigger changing the box's outline, on focus or hover, changes the cuts' too.)
+                foreach (var p in new[] { Border.BorderBrushProperty, Border.BorderThicknessProperty, Border.PaddingProperty })
+                    System.ComponentModel.DependencyPropertyDescriptor.FromProperty(p, typeof(Border)).AddValueChanged(b, delegate { Reach(); InvalidateVisual(); });
+                b.SizeChanged += delegate { InvalidateVisual(); };
             }
+
+            // Out over the box's padding and outline, to its edges.
+            void Reach()
+            {
+                Thickness p = b.Padding, t = b.BorderThickness;
+                Margin = new Thickness(-(p.Left + t.Left), -(p.Top + t.Top), -(p.Right + t.Right), -(p.Bottom + t.Bottom));
+            }
+
+            protected override Size MeasureOverride(Size available) { return new Size(0, 0); }
 
             protected override void OnRender(DrawingContext dc)
             {
                 double w = b.ActualWidth, h = b.ActualHeight, t = b.BorderThickness.Left;
+                if (t <= 0 || b.BorderBrush == null) return;
                 double a = Math.Min(tl, Math.Min(w, h) / 2), c = Math.Min(br, Math.Min(w, h) / 2);
                 var pen = new Pen(b.BorderBrush, t);
                 // (Half the pen inside the cut, as the box's own line lies inside its edge.)

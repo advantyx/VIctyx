@@ -34,9 +34,9 @@ namespace VIctyx
             var parent = System.IO.Path.GetDirectoryName(binDir) ?? root;
             var all = new List<KeyValuePair<string, string>>
             {
-                new KeyValuePair<string, string>(System.IO.Path.Combine(parent, "mods"), "VIctyx's mods folder"),
-                new KeyValuePair<string, string>(System.IO.Path.Combine(binDir, "mods"), "the bin folder's mods folder"),
-                new KeyValuePair<string, string>(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"victyx\mods"), "your user's mods folder"),
+                new KeyValuePair<string, string>(System.IO.Path.Combine(parent, "mods"), "mods"),
+                new KeyValuePair<string, string>(System.IO.Path.Combine(binDir, "mods"), "bin\\mods"),
+                new KeyValuePair<string, string>(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"victyx\mods"), "AppData mods"),
             };
             return all.GroupBy(f => System.IO.Path.GetFullPath(f.Key).ToLowerInvariant()).Select(g => g.First()).ToList();
         }
@@ -72,7 +72,7 @@ namespace VIctyx
                 foreach (var m in here.Where(m => m.On))
                 {
                     string first;
-                    if (loads.TryGetValue(m.Name, out first)) m.Not = "Not loaded: a file of the same name in " + first + " loads instead.";
+                    if (loads.TryGetValue(m.Name, out first)) m.Not = "Not loaded: same name in " + first + ".";
                     else
                     {
                         loads[m.Name] = m.Folder;
@@ -95,7 +95,7 @@ namespace VIctyx
         {
             Page("Mods");
             var sec = Section(null);
-            Option(sec, "NoMods", "Start without mods", "For finding out whether a mod causes a problem. The files stay where they are.", null);
+            Option(sec, "NoMods", "Start without mods", "Check whether a mod causes a problem.", null);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal };
             var add = new Button { Style = (Style)window.FindResource("Ghost"), Content = "Add a mod", Height = 30, Margin = new Thickness(0, 0, 8, 0) };
             add.Click += delegate { AddMods(); };
@@ -106,7 +106,7 @@ namespace VIctyx
                 try { Directory.CreateDirectory(dir); Process.Start(new ProcessStartInfo { FileName = dir, UseShellExecute = true }); } catch (Exception) { }
             };
             buttons.Children.Add(add); buttons.Children.Add(open);
-            Option(sec, null, "Your mods", "A mod is a program that runs inside the game, with the game's rights: add only files from people you trust. VIctyx does not check them.", buttons);
+            Option(sec, null, "Your mods", "Mods run with full access. Only add files you trust.", buttons);
             modList = Section("Installed");
             tabs["Mods"].Checked += delegate { ModsShow(); };
             ModsShow();
@@ -119,7 +119,7 @@ namespace VIctyx
             var all = Mods();
             if (all.Count == 0)
             {
-                var none = Text("No mods. Add one with the button above, or put .dll and .asi files in VIctyx's mods folder.", 12, "Dim", false);
+                var none = Text("No mods installed.", 12, "Dim", false);
                 none.Margin = new Thickness(0, 10, 0, 10);
                 modList.Children.Add(none);
                 return;
@@ -127,9 +127,18 @@ namespace VIctyx
             foreach (var one in all)
             {
                 var m = one;
-                var sw = new CheckBox { Style = (Style)window.FindResource("Switch"), IsChecked = m.On };
-                var said = m.Folder + ", " + Size(m.Bytes) + ", " + m.Changed.ToString("yyyy-MM-dd", Inv) + "." + (m.On && m.Not != "" ? " " + m.Not : m.On ? "" : " Off.");
-                Option(modList, null, System.IO.Path.GetFileNameWithoutExtension(m.Name), said, sw);
+                var sw = new CheckBox { Style = (Style)window.FindResource("Switch"), IsChecked = m.On, VerticalAlignment = VerticalAlignment.Center };
+                var rec = ModRecord(m);
+                var file = System.IO.Path.GetFileNameWithoutExtension(m.Name);
+                var facts = Facts();
+                if (!m.On) Fact(facts, "Off", "Danger", true);
+                else if (m.Not != "") Fact(facts, m.Not, "Warn", false);
+                if (rec != null && rec.Tag != "") Fact(facts, rec.Tag, "Faint", false);
+                Fact(facts, Size(m.Bytes), "Faint", false);
+                if (m.Folder != "mods") Fact(facts, m.Folder, "Faint", false);
+                var name = rec != null ? rec.Name : file;
+                var lead = rec == null ? null : rec.Repo + (string.Equals(file, rec.Name, StringComparison.OrdinalIgnoreCase) ? "" : "  \u00B7  " + m.Name);
+                ModRow(modList, ModIcon(name, rec != null ? rec.Icon : null), name, lead, facts, sw);
                 sw.Click += delegate { ModSwitch(m, sw.IsChecked == true); };
             }
         }
@@ -181,10 +190,10 @@ namespace VIctyx
                     File.Move(temp, there ?? dest);
                     added.Add(System.IO.Path.GetFileNameWithoutExtension(file));
                 }
-                note.Text = added.Count == 0 ? "No mod was added." : "Added: " + string.Join(", ", added) + ". It loads from the next start.";
+                note.Text = added.Count == 0 ? "No mod added." : "Added " + string.Join(", ", added) + ". Loads next start.";
                 note.Foreground = B("Faint");
             }
-            catch (Exception e) { note.Text = (added.Count > 0 ? "Added: " + string.Join(", ", added) + ". " : "") + "A mod was not added: " + e.Message; note.Foreground = B("Warn"); }
+            catch (Exception e) { note.Text = (added.Count > 0 ? "Added " + string.Join(", ", added) + ". " : "") + "Not added: " + e.Message; note.Foreground = B("Warn"); }
             note.ToolTip = note.Text;
             ModsShow();
         }

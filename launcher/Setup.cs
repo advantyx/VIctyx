@@ -117,18 +117,18 @@ namespace VIctyx
             chosen = chosen.Trim();
             if (chosen == "") throw new SetupTrouble("Choose a folder.");
             string root;
-            try { root = Root(chosen); } catch (Exception) { throw new SetupTrouble("That is not a folder Windows can make."); }
+            try { root = Root(chosen); } catch (Exception) { throw new SetupTrouble("Invalid folder."); }
             if (!Regex.IsMatch(chosen, @"^[A-Za-z]:[\\/]")) throw new SetupTrouble("Choose a folder on one of this PC's drives.");
             var drive = root.Length == 2;
             for (var up = drive ? null : root; up != null; up = IOPath.GetDirectoryName(up))
-                if (File.Exists(IOPath.Combine(up, GameExe))) throw new SetupTrouble("That is inside the game's folder. Choose another one.");
+                if (File.Exists(IOPath.Combine(up, GameExe))) throw new SetupTrouble("Can't install inside the game folder.");
             if (drive || !IsOurs(root) && !Empty(root) && !IOPath.GetFileName(root).Equals("VIctyx", StringComparison.OrdinalIgnoreCase)) root += @"\VIctyx";
             foreach (var f in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86, Environment.SpecialFolder.Windows })
             {
                 var p = Environment.GetFolderPath(f);
-                if (p != "" && (root + "\\").StartsWith(p + "\\", StringComparison.OrdinalIgnoreCase)) throw new SetupTrouble("Windows protects that folder, and VIctyx keeps its files beside itself. Choose another one.");
+                if (p != "" && (root + "\\").StartsWith(p + "\\", StringComparison.OrdinalIgnoreCase)) throw new SetupTrouble("That folder is protected by Windows. Choose another.");
             }
-            if (!IsOurs(root) && !Empty(root)) throw new SetupTrouble("That folder holds other files. Choose an empty one.");
+            if (!IsOurs(root) && !Empty(root)) throw new SetupTrouble("That folder isn't empty.");
             return root;
         }
 
@@ -246,7 +246,7 @@ namespace VIctyx
             using (var zip = new ZipArchive(updating ? File.OpenRead(Opt("update")) : Assembly.GetExecutingAssembly().GetManifestResourceStream(Payload), ZipArchiveMode.Read))
             {
                 long size = zip.Entries.Sum(e => e.Length), had = 0;
-                if (new DriveInfo(IOPath.GetPathRoot(root)).AvailableFreeSpace < size + (200L << 20)) throw new SetupTrouble("That drive is too full.");
+                if (new DriveInfo(IOPath.GetPathRoot(root)).AvailableFreeSpace < size + (200L << 20)) throw new SetupTrouble("Not enough space on that drive.");
                 Directory.CreateDirectory(root);
                 // Unpacked and checked in a folder of its own first: the old version stays whole until then.
                 var part = IOPath.Combine(root, ".setup");
@@ -281,7 +281,7 @@ namespace VIctyx
                         if (name.Equals(ListFile, StringComparison.OrdinalIgnoreCase)) text = File.ReadAllText(to);
                     }
                     var listed = Listed(text);
-                    if (listed.Count == 0 || listed.Any(f => !got.ContainsKey(f.Key) || got[f.Key] != f.Value)) throw new SetupTrouble("This setup file is damaged. Download it again.");
+                    if (listed.Count == 0 || listed.Any(f => !got.ContainsKey(f.Key) || got[f.Key] != f.Value)) throw new SetupTrouble("Setup file is damaged. Download it again.");
                     NothingRuns(root);
                     NothingHeld(root);
                     var coming = ReleaseCard.In(part);
@@ -314,7 +314,7 @@ namespace VIctyx
         void Remove(string folder)
         {
             var root = Root(folder);
-            if (!File.Exists(IOPath.Combine(root, ListFile))) throw new SetupTrouble("No installed VIctyx was found in that folder.");
+            if (!File.Exists(IOPath.Combine(root, ListFile))) throw new SetupTrouble("VIctyx isn't installed there.");
             NothingRuns(root);
             NothingHeld(root);
             TakeAway(root, false);
@@ -334,10 +334,10 @@ namespace VIctyx
         {
             try { what(); return ""; }
             catch (SetupTrouble e) { return e.Message; }
-            catch (UnauthorizedAccessException) { return "Windows did not allow writing there. Choose another folder, or close programs that use it."; }
-            catch (InvalidDataException) { return "This setup file is damaged. Download it again."; }
-            catch (IOException e) { return "The files could not be written: " + e.Message; }
-            catch (Exception e) { return "It did not work: " + e.Message; }
+            catch (UnauthorizedAccessException) { return "No permission to write there. Choose another folder or close programs using it."; }
+            catch (InvalidDataException) { return "Setup file is damaged. Download it again."; }
+            catch (IOException e) { return "Couldn't write the files: " + e.Message; }
+            catch (Exception e) { return "Failed: " + e.Message; }
         }
 
         // --- Windows: shortcuts and the list of apps ---------------------------------------------------------
@@ -499,9 +499,9 @@ namespace VIctyx
                 var root = Root(Opt("folder"));
                 var data = IOPath.Combine(IOPath.GetDirectoryName(root) ?? root, "VIctyx-data");
                 window.Title = "Remove VIctyx";
-                Say("Remove VIctyx?", "From " + root + ".\n\nYour saves, settings and prepared shaders stay in the data folder"
-                    + (Directory.Exists(data) ? ", " + data + ". Delete that folder yourself if you no longer want them." : ".")
-                    + (Directory.Exists(IOPath.Combine(root, @"bin\truekeys")) ? "\n\ntruekeys stays in your game folder. To take it out too, press Cancel and remove it under Add-ons in the launcher first." : ""));
+                Say("Remove VIctyx?", root + "\n\nSaves, settings and shader cache are kept"
+                    + (Directory.Exists(data) ? " in " + data + "." : ".")
+                    + (Directory.Exists(IOPath.Combine(root, @"bin\truekeys")) ? "\n\ntruekeys stays in the game folder. Remove it under Add-ons first if you want it gone." : ""));
                 Find<StackPanel>("Choices").Visibility = Visibility.Collapsed;
                 Find<Button>("GoButton").Content = "Remove";
                 Find<Button>("OtherButton").Content = "Cancel";
@@ -538,16 +538,16 @@ namespace VIctyx
             var wrong = Try(() =>
             {
                 root = Place(Find<TextBox>("Folder").Text);
-                try { free = new DriveInfo(IOPath.GetPathRoot(root)).AvailableFreeSpace >> 30; } catch (Exception) { throw new SetupTrouble("That drive was not found."); }
+                try { free = new DriveInfo(IOPath.GetPathRoot(root)).AvailableFreeSpace >> 30; } catch (Exception) { throw new SetupTrouble("Drive not found."); }
             });
             var update = wrong == "" && IsOurs(root);
             Say((update ? "Update to VIctyx " : "Install VIctyx ") + Version,
-                update ? "The version in this folder is replaced. Your saves, settings, key bindings and add-ons stay."
-                       : "No game files are included: you need your own copy of the game. Choose a folder outside the game's.");
+                update ? "Saves, settings, key bindings and add-ons are kept."
+                       : "Requires your own copy of the game.");
             Find<Button>("GoButton").Content = update ? "Update" : "Install";
             Find<Button>("GoButton").IsEnabled = wrong == "";
             Find<TextBlock>("Note").Text = wrong;
-            Find<TextBlock>("Room").Text = wrong != "" ? "" : "Goes in " + root + ". Saves and prepared shaders go beside it and can grow to tens of GB (" + free + " GB free)." + (HardDrive(IOPath.GetPathRoot(root)) ? " This is a hard drive: the game can freeze while it loads. An SSD is better." : "");
+            Find<TextBlock>("Room").Text = wrong != "" ? "" : free + " GB free. Saves and shader cache can reach tens of GB." + (HardDrive(IOPath.GetPathRoot(root)) ? " Hard drive: expect freezes. Use an SSD." : "");
         }
 
         void Go()
@@ -613,11 +613,11 @@ namespace VIctyx
             if (updating) { Go(); return; }
             if (removing)
             {
-                Say("VIctyx is removed", "Your data folder was not touched.");
+                Say("VIctyx is removed", "Your data folder was kept.");
                 Find<Button>("GoButton").Content = "Close";
                 return;
             }
-            Say("VIctyx is installed", "In the launcher, choose your game folder and press Launch. The first start prepares every shader at the title screen, which can take well over 15 minutes.");
+            Say("VIctyx is installed", "The first start builds shaders at the title screen. This can take over 15 minutes.");
             Find<Button>("GoButton").Content = "Open VIctyx";
             Find<Button>("OtherButton").Visibility = Visibility.Visible;
         }

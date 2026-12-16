@@ -101,10 +101,10 @@ namespace VIctyx
         string FitOf(int console, int texture)
         {
             var aCard = (pc.Vram == 8 || pc.Vram == 11 || pc.Vram == 18 ? "an " : "a ") + pc.Vram + " GB card";
-            if (console == 0 && pc.Vram > 0 && pc.Vram < 14) return "Likely too much for " + aCard + ".";
-            if (console == 0 && pc.Ram > 0 && pc.Ram < 24) return "Likely too much for " + pc.Ram + " GB of RAM.";
-            if (console == 1 && texture == 0 && pc.Vram > 0 && pc.Vram < 10) return "Likely too much for " + aCard + ".";
-            if (pc.Vram > 0 && pc.Vram < 7) return "Cards under 8 GB will likely run out of memory.";
+            if (console == 0 && pc.Vram > 0 && pc.Vram < 14) return "Too heavy for " + aCard + ".";
+            if (console == 0 && pc.Ram > 0 && pc.Ram < 24) return "Too heavy for " + pc.Ram + " GB RAM.";
+            if (console == 1 && texture == 0 && pc.Vram > 0 && pc.Vram < 10) return "Too heavy for " + aCard + ".";
+            if (pc.Vram > 0 && pc.Vram < 7) return "Under 8 GB of video memory: likely to run out.";
             return "";
         }
 
@@ -129,24 +129,24 @@ namespace VIctyx
         {
             var said = new List<string>();
             var data = DataDir();
-            if (!Writable(data)) said.Add("The data folder cannot be written to (" + data + "): pick another under Files, outside Program Files.");
-            if (TooOldCard()) said.Add("This card has no mesh shaders, which the game needs: it will likely not start.");
+            if (!Writable(data)) said.Add("Can't write to the data folder (" + data + "). Pick another under Files.");
+            if (TooOldCard()) said.Add("Unsupported card: no mesh shaders. The game will likely not start.");
             var fit = FitOf(picks["Console"].SelectedIndex, picks["Texture"].SelectedIndex);
-            if (fit != "") said.Add("These settings: " + fit.Substring(0, 1).ToLowerInvariant() + fit.Substring(1, fit.Length - 2) + ": the preset marked For this PC fits it.");
+            if (fit != "") said.Add(fit.Substring(0, fit.Length - 1) + ". Try the For this PC preset.");
             var size = picks["Resolution"].SelectedIndex > 0 ? WindowSizes[picks["Resolution"].SelectedIndex].Split('x') : null;
             if (size != null && pc.Width > 0 && (int.Parse(size[0]) > pc.Width || int.Parse(size[1]) > pc.Height))
-                said.Add("The window size is larger than your " + pc.Width + "x" + pc.Height + " screen: Automatic fits it.");
+                said.Add("Window size is larger than your " + pc.Width + "x" + pc.Height + " screen.");
             double free, page;
             MemoryNow(out free, out page);
-            if (free >= 0 && free < 6) said.Add("Only " + free.ToString("0.0", Inv) + " GB of RAM is free right now: close other programs first.");
+            if (free >= 0 && free < 6) said.Add("Only " + free.ToString("0.0", Inv) + " GB RAM free. Close other programs.");
             // (A page file Windows manages grows when needed; one that is off or set small does not.)
             if (page >= 0 && page < 4 && pc.Ram > 0 && pc.Ram < 48)
-                said.Add("Windows' page file is " + (page < 0.5 ? "off" : "under 4 GB") + ", and with " + pc.Ram + " GB of RAM the game can close by itself when memory runs out: let Windows manage the page file size (System, About, Advanced system settings, Performance, Advanced, Virtual memory).");
+                said.Add("Page file " + (page < 0.5 ? "off" : "under 4 GB") + ": the game may crash when memory runs out. Set it to system managed (Advanced system settings > Performance > Virtual memory).");
             var game = GameDir();
-            if (game != "" && DriveIsHard(game)) said.Add("The game is on a hard disk: loading the city from it can freeze the game for seconds. An SSD fits it far better.");
-            else if (DriveIsHard(data)) said.Add("The data folder (shaders, saves) is on a hard disk: shaders load slowly from it. An SSD fits it far better.");
+            if (game != "" && DriveIsHard(game)) said.Add("Game is on a hard disk: expect freezes. Use an SSD.");
+            else if (DriveIsHard(data)) said.Add("Data folder is on a hard disk: slow shader loading. Use an SSD.");
             var crashed = LastSessionCrashed();
-            if (crashed) said.Add("The last session logged a crash or an error." + (ModsOn().Count > 0 ? " If it happens again, try Start without mods (Mods)." : "") + " Save report under Sessions puts what is needed in one zip.");
+            if (crashed) said.Add("Last session crashed." + (ModsOn().Count > 0 ? " Try Start without mods (Mods)." : "") + " Save a report under Sessions.");
             return said;
         }
 

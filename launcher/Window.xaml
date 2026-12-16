@@ -1,8 +1,12 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="VIctyx" Width="1000" Height="790" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
-        ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13"
+        Title="VIctyx" Width="1180" Height="880" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="CanResize" WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" FontSize="13"
         TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" SnapsToDevicePixels="True">
+  <!-- Resized from its edges: the grip is the shadow's margin around the card. -->
+  <WindowChrome.WindowChrome>
+    <WindowChrome CaptionHeight="0" ResizeBorderThickness="12" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
+  </WindowChrome.WindowChrome>
   <Window.Resources>
     <LinearGradientBrush x:Key="Accent" StartPoint="0,0" EndPoint="1,0">
       <GradientStop Color="#8B45FF" Offset="0"/>
@@ -23,6 +27,8 @@
     <SolidColorBrush x:Key="Dim" Color="#A898C2"/>
     <SolidColorBrush x:Key="Faint" Color="#7A6C93"/>
     <SolidColorBrush x:Key="Warn" Color="#FFB067"/>
+    <SolidColorBrush x:Key="Danger" Color="#FF6B7D"/>
+    <SolidColorBrush x:Key="Good" Color="#8FE3A8"/>
 
     <Style TargetType="ToolTip">
       <Setter Property="Background" Value="#2A1E42"/>
@@ -104,6 +110,29 @@
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{StaticResource CardHot}"/></Trigger>
               <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.8"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.45"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <!-- The one action a row is for (Install, Update): the Launch button's colours at a row's size. -->
+    <Style x:Key="Action" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" CornerRadius="9" Background="{StaticResource Accent}" Padding="16,0">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.9"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.75"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.35"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -161,9 +190,14 @@
         <Setter.Value>
           <ControlTemplate TargetType="TextBox">
             <Border x:Name="b" CornerRadius="8" Background="#150F22" BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="8,5">
-              <ScrollViewer x:Name="PART_ContentHost" VerticalScrollBarVisibility="{TemplateBinding VerticalScrollBarVisibility}"/>
+              <Grid>
+                <!-- A field's Tag, shown while it is empty. -->
+                <TextBlock x:Name="hint" Text="{TemplateBinding Tag}" Foreground="{StaticResource Faint}" Margin="2,0,0,0" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" IsHitTestVisible="False" Visibility="Collapsed"/>
+                <ScrollViewer x:Name="PART_ContentHost" VerticalScrollBarVisibility="{TemplateBinding VerticalScrollBarVisibility}"/>
+              </Grid>
             </Border>
             <ControlTemplate.Triggers>
+              <Trigger Property="Text" Value=""><Setter TargetName="hint" Property="Visibility" Value="Visible"/></Trigger>
               <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#8B45FF"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -267,6 +301,9 @@
     </Style>
   </Window.Resources>
 
+  <!-- The margin round the card is the resize grip. A layered window lets clicks on fully clear pixels through to
+       what is behind it, so the margin is all but clear instead. -->
+  <Grid Background="#01000000">
   <Border CornerRadius="16" Background="{StaticResource Back}" BorderBrush="#2B1F40" BorderThickness="1" Margin="14">
     <Border.Effect><DropShadowEffect BlurRadius="22" ShadowDepth="4" Opacity="0.55" Color="#000000"/></Border.Effect>
     <Grid>
@@ -294,7 +331,7 @@
           <Border CornerRadius="10" Background="{StaticResource Card}" Padding="12,5" Margin="0,0,10,0" VerticalAlignment="Center">
             <TextBlock x:Name="Chip" Foreground="{StaticResource Dim}" FontSize="12"/>
           </Border>
-          <Button x:Name="MinButton" Style="{StaticResource Chrome}" Content="&#x2013;" ToolTip="Minimise"/>
+          <Button x:Name="MinButton" Style="{StaticResource Chrome}" Content="&#x2013;" ToolTip="Minimize"/>
           <Button x:Name="CloseButton" Style="{StaticResource Chrome}" Content="&#x2715;" ToolTip="Close"/>
         </StackPanel>
       </Grid>
@@ -337,13 +374,14 @@
           <TextBlock x:Name="Note" Grid.Column="0" Foreground="{StaticResource Warn}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,18,0" FontSize="12.5" MaxHeight="52" TextTrimming="CharacterEllipsis"/>
           <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
             <Button x:Name="FolderButton" Style="{StaticResource Ghost}" Content="Open data folder" Height="42" Margin="0,0,10,0"/>
-            <Button x:Name="BenchButton" Style="{StaticResource Ghost}" Content="Benchmark" Height="42" Margin="0,0,10,0" ToolTip="A four-minute lap of the city with these settings. Load your game as usual and the lap starts on its own. It plays on a copy of your saves."/>
-            <Button x:Name="TuneButton" Style="{StaticResource Ghost}" Content="Tune" Height="42" Margin="0,0,10,0" ToolTip="About half an hour of laps that measure, in one session, the settings that differ from PC to PC, and keep what is faster on this one. It plays on a copy of your saves."/>
-            <Button x:Name="DeepButton" Style="{StaticResource Ghost}" Content="Deep tune" Height="42" Margin="0,0,10,0" ToolTip="About fifteen minutes and nobody needs to play: the game starts four times by itself and flies a short lap each time, to measure the settings that can only change when the game starts, and keeps what is faster on this PC. It plays on a copy of your saves."/>
+            <Button x:Name="BenchButton" Style="{StaticResource Ghost}" Content="Benchmark" Height="42" Margin="0,0,10,0" ToolTip="A 4-minute city lap with these settings, on a copy of your saves."/>
+            <Button x:Name="TuneButton" Style="{StaticResource Ghost}" Content="Tune" Height="42" Margin="0,0,10,0" ToolTip="About 30 minutes of laps that find the fastest settings for this PC, on a copy of your saves."/>
+            <Button x:Name="DeepButton" Style="{StaticResource Ghost}" Content="Deep tune" Height="42" Margin="0,0,10,0" ToolTip="About 15 minutes, hands-off: tests startup settings over four automatic runs, on a copy of your saves."/>
             <Button x:Name="GoButton" Style="{StaticResource Primary}" Content="Launch" Height="42" MinWidth="150" IsDefault="True"/>
           </StackPanel>
         </Grid>
       </Border>
     </Grid>
   </Border>
+  </Grid>
 </Window>

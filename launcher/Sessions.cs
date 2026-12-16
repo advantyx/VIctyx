@@ -146,14 +146,14 @@ namespace VIctyx
             copy.Click += delegate
             {
                 var note = Find<TextBlock>("Note");
-                try { Clipboard.SetText(Summary()); note.Text = "Summary copied: paste it with your bug report. Look through it first."; note.Foreground = B("Faint"); }
-                catch (Exception e) { note.Text = "The summary was not copied: " + e.Message; note.Foreground = B("Warn"); }
+                try { Clipboard.SetText(Summary()); note.Text = "Summary copied."; note.Foreground = B("Faint"); }
+                catch (Exception e) { note.Text = "Not copied: " + e.Message; note.Foreground = B("Warn"); }
                 note.ToolTip = note.Text;
             };
             var both = new StackPanel { Orientation = Orientation.Horizontal };
             both.Children.Add(save); both.Children.Add(copy);
-            Option(sec, null, "Report a problem", "Save report puts the logs, your settings, your PC's parts and the last sessions in one zip. Copy summary copies a few lines to paste in a chat. Your name and folders are taken out, and nothing is sent.", both);
-            sessionList = Section("Your last sessions (the newest " + SessionsKept + " are kept)");
+            Option(sec, null, "Report a problem", "Personal details are removed. Nothing is sent.", both);
+            sessionList = Section("Recent sessions");
             tabs["Sessions"].Checked += delegate { SessionsShow(); };
         }
 
@@ -164,7 +164,7 @@ namespace VIctyx
             var all = Sessions();
             if (all.Count == 0)
             {
-                var none = Text("None yet. A session is listed here once the launcher opens after it.", 12, "Dim", false);
+                var none = Text("No sessions yet.", 12, "Dim", false);
                 none.Margin = new Thickness(0, 10, 0, 10);
                 sessionList.Children.Add(none);
                 return;
@@ -174,11 +174,11 @@ namespace VIctyx
                 var title = s.Started.ToString("ddd d MMM, HH:mm", Inv) + "  ·  " + Ran(s.Seconds / 60);
                 var lines = new List<string> { s.Typical.ToString("0", Inv) + " FPS median, " + s.Low.ToString("0", Inv) + " FPS 10% low." };
                 if (s.Held != "") lines.Add(s.Held + ".");
-                if (s.With != "") lines.Add("Started with " + s.With + ".");
+                if (s.With != "") lines.Add(s.With + ".");
                 var row = Option(sessionList, null, title, string.Join(" ", lines), Course(s));
                 if (s.Crashed)
                 {
-                    var warn = Text("Logged a crash or an error.", 12, "Warn", false);
+                    var warn = Text("Crashed", 12, "Warn", false);
                     warn.Margin = new Thickness(0, 2, 0, 0);
                     ((StackPanel)row.Children[0]).Children.Add(warn);
                 }

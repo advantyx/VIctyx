@@ -57,8 +57,8 @@ namespace VIctyx
         {
             new AddOn
             {
-                Key = "dlss", Title = "NVIDIA DLSS", Text = "Upscaling and frame generation for NVIDIA RTX cards. Version 310.9.16, from NVIDIA's GitHub page.",
-                Licence = "Installing means you accept NVIDIA's license.", LicenceUrl = "https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt",
+                Key = "dlss", Title = "NVIDIA DLSS", Text = "Upscaling and frame generation. RTX cards. 310.9.16",
+                Licence = "NVIDIA license", LicenceUrl = "https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt",
                 Files = new[]
                 {
                     new AddOnFile(NvidiaFiles + "nvngx_dlss.dll", 58956912, "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e"),
@@ -67,8 +67,8 @@ namespace VIctyx
             },
             new AddOn
             {
-                Key = "fsr", Title = "AMD FSR", Text = "Upscaling and frame generation for any card. FidelityFX 2.4.0, from AMD's GitHub page.",
-                Licence = "Installing means you accept AMD's license.", LicenceUrl = "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v2.4.0",
+                Key = "fsr", Title = "AMD FSR", Text = "Upscaling and frame generation. Any card. FidelityFX 2.4.0",
+                Licence = "AMD license", LicenceUrl = "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v2.4.0",
                 Files = new[]
                 {
                     new AddOnFile(AmdFiles + "amd_fidelityfx_loader_dx12.dll", 39184, "e2191d3c0828be45eb8affd4e3ec0378f2293adc345b772a7170edcf3b021ecb"),
@@ -78,8 +78,8 @@ namespace VIctyx
             },
             new AddOn
             {
-                Key = "xess", Title = "Intel XeSS frame generation", Text = "Another way to generate frames, on any card: 2x, or up to 4x on Intel Arc. Pick it in the game: F10, Frames, Frame generator. Version 3.0.2, from Intel's GitHub page.",
-                Licence = "Installing means you accept Intel's license.", LicenceUrl = "https://github.com/intel/xess/blob/v3.0.2/LICENSE.txt",
+                Key = "xess", Title = "Intel XeSS frame generation", Text = "Frame generation. Any card, up to 4x on Intel Arc. Select in F10 > Frames. 3.0.2",
+                Licence = "Intel license", LicenceUrl = "https://github.com/intel/xess/blob/v3.0.2/LICENSE.txt",
                 Files = new[]
                 {
                     new AddOnFile(IntelFiles + "libxess_fg.dll", 22957432, "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27"),
@@ -89,8 +89,8 @@ namespace VIctyx
             new AddOn
             {
                 Key = "truekeys", Title = "truekeys",
-                Text = "Full keyboard and mouse controls, with key icons in the game, by FiveNine. Version 0.4.4. Controllers stop working while it is installed. Adds files to your game folder and keeps the game's own; Remove puts it back.",
-                Licence = "Free software under the GPL.", LicenceUrl = "https://github.com/FiveNine/truekeys",
+                Text = "Full keyboard and mouse controls with key prompts, by FiveNine. 0.4.4. Disables controllers.",
+                Licence = "GPL license", LicenceUrl = "https://github.com/FiveNine/truekeys",
                 Files = new[] { new AddOnFile("https://github.com/FiveNine/truekeys/releases/download/v0.4.4/truekeys-0.4.4-windows.zip", 2232857, "07aca668f166bd896512e932180bb188855a1e194add10555a74284da28ce8d5") },
             },
         };
@@ -98,14 +98,14 @@ namespace VIctyx
         void AddOnsPage()
         {
             Page("Add-ons");
-            var sec = Section("Made by others. Each is downloaded from its maker when you press Install, and checked");
+            var sec = Section(null);
             foreach (var one in addOns)
             {
                 var a = one;
                 a.Button = new Button { Style = (Style)window.FindResource("Ghost"), Height = 30, MinWidth = 96 };
                 a.Button.Click += delegate { AddOnPressed(a); };
                 var texts = (StackPanel)Option(sec, null, a.Title, a.Text, a.Button).Children[0];
-                var link = Text(a.Licence + " Read it here.", 12, "Dim", false);
+                var link = Text(a.Licence, 12, "Dim", false);
                 link.TextDecorations = TextDecorations.Underline; link.Cursor = Cursors.Hand; link.Margin = new Thickness(0, 4, 0, 0);
                 link.HorizontalAlignment = HorizontalAlignment.Left;
                 link.MouseLeftButtonUp += delegate { try { Process.Start(a.LicenceUrl); } catch (Exception) { } };
@@ -123,7 +123,7 @@ namespace VIctyx
             int up = picks["Upscaler"].SelectedIndex;
             if (up == 1 || up == 2 && FsrDir() != "" || up == 3 && DlssDir() != "" || up == 0 && (FsrDir() != "" || DlssDir() != "" || upscalerAsked)) return true;
             var a = addOns.First(x => x.Key == (up == 3 || up == 0 && Nvidia() ? "dlss" : "fsr"));
-            var say = a.Title + " is not installed. It renders the game smaller and scales it up, which makes it much faster.\n\nDownload it now, " + (a.Size + 500000) / 1000000 + " MB from its maker? " + a.Licence + " It can be read under Add-ons.\n\nNo starts the game without it.";
+            var say = a.Title + " is not installed. Without an upscaler the game runs much slower.\n\nDownload it now (" + (a.Size + 500000) / 1000000 + " MB)? By installing you accept the " + a.Licence + " (see Add-ons).\n\nNo starts without it.";
             var answer = MessageBox.Show(window, say, "VIctyx", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
             if (answer == MessageBoxResult.No) { upscalerAsked = true; return true; }
             if (answer == MessageBoxResult.Yes) { tabs["Add-ons"].IsChecked = true; AddOnPressed(a); }
@@ -191,7 +191,7 @@ namespace VIctyx
             if (a.Busy) { a.Stop = true; a.Button.IsEnabled = false; return; }
             var remove = Installed(a);
             if (remove && a.Key == "truekeys"
-                && MessageBox.Show(window, "Remove truekeys from the game folder? Your own key bindings (truekeys.ini) are removed with it.", "VIctyx", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                && MessageBox.Show(window, "Remove truekeys? Your key bindings (truekeys.ini) are removed too.", "VIctyx", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             a.Problem = ""; a.Stop = false; a.Busy = true;
             a.Said.Visibility = Visibility.Collapsed;
             a.Button.Content = remove ? "Removing" : "Cancel (0%)";
@@ -224,16 +224,16 @@ namespace VIctyx
             catch (WebException e)
             {
                 var answer = e.Response as HttpWebResponse;
-                return answer != null ? "The download page answered " + (int)answer.StatusCode + ". Try again later." : "The download did not get through. Check your internet connection and try again.";
+                return answer != null ? "Download failed (" + (int)answer.StatusCode + "). Try again later." : "Download failed. Check your connection.";
             }
-            catch (UnauthorizedAccessException) { return "Windows did not allow writing there. Move VIctyx or the game out of a protected folder such as Program Files."; }
-            catch (IOException e) { return "The files could not be written: " + e.Message; }
-            catch (Exception e) { return "It did not work: " + e.Message; }
+            catch (UnauthorizedAccessException) { return "No permission to write there. Move VIctyx or the game out of Program Files."; }
+            catch (IOException e) { return "Couldn't write the files: " + e.Message; }
+            catch (Exception e) { return "Failed: " + e.Message; }
         }
 
         void AddOnInstall(AddOn a, string game, Action<int> progress)
         {
-            if (a.Key == "truekeys" && !File.Exists(System.IO.Path.Combine(game, "game_scarlett_master.exe"))) throw new AddOnTrouble("Choose your game folder first (Main tab).");
+            if (a.Key == "truekeys" && !File.Exists(System.IO.Path.Combine(game, "game_scarlett_master.exe"))) throw new AddOnTrouble("Choose the game folder first (Main).");
             // Everything is fetched and checked beside its place, and only then moved there.
             var part = AddOnDir(a) + ".part";
             if (Directory.Exists(part)) Directory.Delete(part, true);
@@ -315,7 +315,7 @@ namespace VIctyx
                     sha.TransformFinalBlock(some, 0, 0);
                     var got = string.Concat(sha.Hash.Select(b => b.ToString("x2")));
                     if (had != f.Size || got != f.Sha256)
-                        throw new AddOnTrouble(had < f.Size ? "The download broke off. Try again." : "The downloaded file is not the one expected, so it was thrown away.");
+                        throw new AddOnTrouble(had < f.Size ? "Download interrupted. Try again." : "Download failed verification and was deleted.");
                 }
             }
         }
@@ -338,7 +338,7 @@ namespace VIctyx
             };
             Process p;
             try { p = Process.Start(ask); }
-            catch (System.ComponentModel.Win32Exception) { throw new AddOnTrouble("Windows or an antivirus program did not let truekeys' installer start."); }
+            catch (System.ComponentModel.Win32Exception) { throw new AddOnTrouble("truekeys' installer was blocked by Windows or an antivirus."); }
             using (p)
             {
                 var wrong = p.StandardError.ReadToEndAsync();

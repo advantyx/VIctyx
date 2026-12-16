@@ -83,13 +83,13 @@ namespace VIctyx
             updateSaid = Text("", 12, "Dim", false);
             updateSaid.Margin = new Thickness(0, 2, 0, 0);
             ((StackPanel)row.Children[0]).Children.Add(updateSaid);
-            Option(sec, null, "Which versions", "Stable releases are tested longest. Experimental builds have new work sooner, and may have new problems.", Pick("Versions", new[] { "Stable releases", "Experimental builds" }, 170));
-            Option(sec, "CheckUpdates", "Check for updates automatically", "Looks for a new version on GitHub each time the launcher opens, and puts a dot on this tab when there is one. Nothing is installed until you press Update.", null);
+            Option(sec, null, "Which versions", "Experimental builds are newer and less tested.", Pick("Versions", new[] { "Stable releases", "Experimental builds" }, 170));
+            Option(sec, "CheckUpdates", "Check for updates automatically", null, null);
             checks["CheckUpdates"].IsChecked = true;
-            Option(sec, "AutoUpdate", "Install updates automatically", "Installs a new version when the launcher opens. Saves, settings and add-ons stay. Some updates prepare shaders again.", null);
+            Option(sec, "AutoUpdate", "Install updates automatically", "Some updates rebuild shaders.", null);
             backButton = new Button { Style = (Style)window.FindResource("Ghost"), Height = 30, MinWidth = 96, Content = "Go back" };
             backButton.Click += delegate { BackToStable(); };
-            backRow = Option(sec, null, "Go back to the stable version", "Use this if an experimental build gives you trouble. Saves, settings and add-ons stay; shaders may be prepared again.", backButton);
+            backRow = Option(sec, null, "Return to stable", "Saves, settings and add-ons are kept.", backButton);
             UpdatesShow();
         }
 
@@ -99,7 +99,7 @@ namespace VIctyx
             Dim("AutoUpdate", own != null);
             // (Installing them looks for them as well.)
             Dim("CheckUpdates", own != null && !On("AutoUpdate"));
-            Badge("Updates", found != null ? "VIctyx " + found.Name + " is available" : "");
+            Badge("Updates", found != null ? "VIctyx " + found.Name + " available" : "");
             picks["Versions"].IsEnabled = own != null;
             // (With the line above it.)
             var rowsHere = ((StackPanel)backRow.Parent).Children;
@@ -107,7 +107,7 @@ namespace VIctyx
             backButton.IsEnabled = can && !updating.Busy;
             updateButton.IsEnabled = can && !updating.Stop;
             if (!updating.Busy) updateButton.Content = found != null ? "Update" : "Check now";
-            updateSaid.Text = updateText != "" ? updateText : own == null ? "Update it with git and build it again." : own.Experimental ? "An experimental build." : "A stable release.";
+            updateSaid.Text = updateText != "" ? updateText : own == null ? "Built from source." : own.Experimental ? "Experimental" : "Stable";
         }
 
         // The releases on the page, newest first; those without a package this launcher can check are left out.
@@ -171,10 +171,10 @@ namespace VIctyx
         {
             if (e is AddOnTrouble) return e.Message;
             var web = e as WebException;
-            if (web != null && web.Response is HttpWebResponse) return "GitHub answered " + (int)((HttpWebResponse)web.Response).StatusCode + ". Try again later.";
-            if (web != null) return "GitHub could not be reached. Check your internet connection and try again.";
-            if (e is UnauthorizedAccessException) return "Windows did not allow writing beside VIctyx. Move it out of a protected folder such as Program Files.";
-            return "It did not work: " + e.Message;
+            if (web != null && web.Response is HttpWebResponse) return "GitHub error " + (int)((HttpWebResponse)web.Response).StatusCode + ". Try again later.";
+            if (web != null) return "Couldn't reach GitHub. Check your connection.";
+            if (e is UnauthorizedAccessException) return "No permission to write here. Move VIctyx out of Program Files.";
+            return "Failed: " + e.Message;
         }
 
         // Runs `work` off the window; what it returns is done on the window afterwards.
@@ -218,7 +218,7 @@ namespace VIctyx
                 return () =>
                 {
                     found = newer;
-                    updateText = newer == null ? "This is the newest version." : "VIctyx " + newer.Name + " is ready to install (" + Math.Max(1, newer.Zip.Size / 1000000) + " MB).";
+                    updateText = newer == null ? "Up to date." : "VIctyx " + newer.Name + " available (" + Math.Max(1, newer.Zip.Size / 1000000) + " MB).";
                     if (install && newer != null && started == null) Get(newer);
                 };
             });
@@ -239,7 +239,7 @@ namespace VIctyx
         {
             // (Busy: the look for updates at the start must not install one behind the question.)
             updating.Busy = true;
-            var yes = MessageBox.Show(window, "Go back to the stable version? Saves, settings and add-ons stay.", "VIctyx", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
+            var yes = MessageBox.Show(window, "Return to the stable version? Saves, settings and add-ons are kept.", "VIctyx", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes;
             updating.Busy = false;
             if (!yes) { Update(); return; }
             // (Or the next start would bring the experimental build again. `loading`: no look for updates from here.)
@@ -257,7 +257,7 @@ namespace VIctyx
             Updating("Checking", () =>
             {
                 var stable = Releases(ReadReleases()).FirstOrDefault(r => !r.Experimental);
-                if (stable == null) throw new AddOnTrouble("No stable release was found on GitHub.");
+                if (stable == null) throw new AddOnTrouble("No stable release found.");
                 return () => window.Dispatcher.BeginInvoke(new Action(() => Get(stable)));
             });
         }
@@ -278,7 +278,7 @@ namespace VIctyx
             if (started != null || Process.GetProcessesByName("victyx-engine").Length > 0) { updateText = "Close the game first."; return; }
             // (The saves kept first: an update that goes wrong cannot take them.)
             try { Checkpoint("before-" + name); }
-            catch (Exception e) { updateText = "Not updated: the saves checkpoint before it failed (" + e.Message + ")."; return; }
+            catch (Exception e) { updateText = "Not updated: save backup failed (" + e.Message + ")."; return; }
             try
             {
                 SaveState();
@@ -310,10 +310,7 @@ namespace VIctyx
             else
             {
                 var answer = MessageBox.Show(window,
-                    "VIctyx has two kinds of updates.\n\n" +
-                    "Stable releases are tested longest and come out every few weeks.\n" +
-                    "Experimental builds bring speed-ups and fixes sooner, often several times a week, and are tested for less time.\n\n" +
-                    "Get experimental builds as well? You can change this under Updates, and go back to the stable version there at any time.",
+                    "Get experimental builds too?\n\nThey arrive several times a week with newer fixes, but are less tested. You can change this under Updates.",
                     "VIctyx updates", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No);
                 experimental = answer == MessageBoxResult.Yes;
             }
