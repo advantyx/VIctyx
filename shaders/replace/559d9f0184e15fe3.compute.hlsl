@@ -1942,6 +1942,7 @@ void comp_main()
     precise float _5311 = _5276 * _5276;
     float _5312 = WaveActiveSum(_5311);
     uint4 _5313 = WaveActiveBallot(true);
+    uint tile_word_w = 0u; // VIctyx: the writing lane's copy of the tile word (see below)
     if (_189)
     {
         uint _5324 = min(asuint(asfloat(_47.Load<uint>((min((((_96 + 64u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT);
@@ -2093,8 +2094,15 @@ void comp_main()
             }
             heap_rwtex2d(min(asuint(asfloat(_47.Load<uint>((min((((_96 + 384u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_5364, _5365)] = asfloat(_5613).xxxx;
         }
+        tile_word_w = _67[0u]; // (its own write, earlier in its order)
     }
-    uint _5692 = _67[0u];
+    // VIctyx: the tile word above is written by one lane and read by all with no barrier between: ordered
+    // on the console's lockstep wave, a race on the host (the compiler may read it before the write on
+    // the other lanes). All lanes take the writing lane's copy, found among all lanes of the host wave.
+    uint4 tile_writer = WaveActiveBallot(_189);
+    uint tile_lane = (tile_writer.x != 0u) ? firstbitlow(tile_writer.x) : (tile_writer.y != 0u) ? (32u + firstbitlow(tile_writer.y)) : (tile_writer.z != 0u) ? (64u + firstbitlow(tile_writer.z)) : (96u + firstbitlow(tile_writer.w));
+    uint tile_word = any(tile_writer != 0u) ? WaveReadLaneAt(tile_word_w, tile_lane) : _67[0u];
+    uint _5692 = tile_word;
     if (!(256u > _5692))
     {
         uint4 _5703 = asuint(table_cbv(asuint(asfloat(_47.Load<uint>((_5120 >> 2u) * 4 + 0))), 5u));
@@ -2222,14 +2230,14 @@ void comp_main()
         if (_5279 == 0u)
         {
             uint _6138;
-            if (256u > _67[0u])
+            if (256u > tile_word)
             {
                 _6138 = 0u;
             }
             else
             {
                 heap_rwtex2d(min(asuint(asfloat(_47.Load<uint>((_5710 >> 2u) * 4 + 0))), NULL_SLOT))[uint2(_5952, _5935)] = asfloat(uint(mad(255.0f, _5997, 0.5f))).xxxx;
-                _6138 = (255u < _67[0u]) ? 4294967295u : 0u;
+                _6138 = (255u < tile_word) ? 4294967295u : 0u;
             }
             if (4294967295u == _6138)
             {
@@ -2254,7 +2262,7 @@ void comp_main()
             {
                 _6042 = 998277249u;
             }
-            if (!(256u > _67[0u]))
+            if (!(256u > tile_word))
             {
                 precise float _6047 = (-1.0f) + asfloat(_6001 ? _5998 : _5277);
                 uint _6053 = min(asuint(asfloat(_47.Load<uint>((_133 >> 2u) * 4 + 0))), NULL_SLOT);

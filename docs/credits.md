@@ -56,6 +56,7 @@ Written anew for VIctyx unless the source file says it is ported:
   at computed addresses read a row at a time.
 - **DelusionalWizard/Delusion:** hair counted in the sun-shadow tiles at the low setting.
 - **oplite/OP-lite:** buffers that keep what the first shader to write them stored, and leaf-shaped sun shadows.
+- **VIBox:** the tile word in three ray-traced shadow programs taken from the lane that wrote it (first in Delusion).
 - **sov87/larp-weather-fix** and **lowbit/ps5-gta6-weather:** the weather fix ([weather.md](weather.md)).
 - **nogueiraaaabb/aura** and **ka1qux/clancy-larp:** memory budgets for 6 and 8 GB cards.
 - **Mandy:** fewer decompression workers on cards of 8 GB or less, the indirect argument clamp made at start, the one-instruction wrap of a shifted view offset, and one texture upload arena made at a time (with Tweek).
