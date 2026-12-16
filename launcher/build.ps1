@@ -40,7 +40,7 @@ using System.Reflection;
 [assembly: AssemblyFileVersion("$Version.0")]
 [assembly: AssemblyInformationalVersion("$Name")]
 "@ | Set-Content -LiteralPath $about -Encoding utf8
-$cs = @(@('VIctyx.cs', 'AddOns.cs', 'Updates.cs', 'Setup.cs') | ForEach-Object { Join-Path $here $_ }) + $about
+$cs = @(@('VIctyx.cs', 'AddOns.cs', 'Updates.cs', 'Setup.cs', 'Mods.cs', 'Checks.cs', 'Sessions.cs', 'Storage.cs', 'UserPresets.cs') | ForEach-Object { Join-Path $here $_ }) + $about
 $xaml = Join-Path $here 'Window.xaml'
 $common = @('/nologo', '/noconfig', '/nostdlib-', '/optimize+', '/platform:anycpu', '/target:winexe', "/resource:$xaml,Window.xaml", "/resource:$(Join-Path $here 'Setup.xaml'),Setup.xaml") + $refs
 

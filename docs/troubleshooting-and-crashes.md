@@ -260,7 +260,7 @@ Linux is untested with VIctyx. Build and start it with the `linux/` scripts: see
 
 ## 5. Reporting a problem
 
-1. In the launcher, open **Files** and press **Save report**. The zip holds the newest logs, your settings and your PC's parts, with your name and folders taken out. Nothing is sent.
+1. In the launcher, open **Sessions** and press **Save report**. The zip holds the newest logs, your settings, your PC's parts, your mods and the last sessions' records, with your name and folders taken out. Nothing is sent. **Copy summary** copies a few lines (version, PC, settings, the last session, the last log line) to paste in a chat.
 2. Look through it, then attach it to an [issue](https://github.com/advantyx/VIctyx/issues). Search first: someone may have reported the same.
 3. After a crash, say when it happened. The zip has the crash log and the stall log with the rest.
 4. Say what you were doing, whether it happens again, and what you changed.

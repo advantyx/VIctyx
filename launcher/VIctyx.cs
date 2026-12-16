@@ -541,6 +541,10 @@ namespace VIctyx
                 foreach (var f in kept.GetFiles("stalls.log").Concat(kept.GetDirectories().SelectMany(d => d.GetFiles("crashes.log"))))
                     try { parts["data/" + (f.Directory.FullName == kept.FullName ? "" : f.Directory.Name + "/") + f.Name] = TailOf(f.FullName, 4L << 20); } catch (IOException) { }
             try { parts["settings.ini"] = File.ReadAllText(GameSettingsFile()); } catch (Exception) { }
+            // The summary (version, mods, checks), and the last sessions' records.
+            try { parts["summary.txt"] = Summary(); } catch (Exception) { }
+            foreach (var s in Sessions().Take(5))
+                try { parts["sessions/" + System.IO.Path.GetFileName(s.File)] = File.ReadAllText(s.File); } catch (IOException) { }
             if (File.Exists(zip)) File.Delete(zip);
             using (var z = ZipFile.Open(zip, ZipArchiveMode.Create))
                 foreach (var part in parts)
@@ -672,6 +676,7 @@ namespace VIctyx
                 Find<StackPanel>("Presets").Children.Add(rb);
                 presetButtons[p.Key] = rb;
             }
+            UserPresetsRow();
 
             Page("Main");
             var sec = Section("Game");
@@ -742,6 +747,8 @@ namespace VIctyx
             }
 
             AddOnsPage();
+            ModsPage();
+            SessionsPage();
             UpdatesPage();
 
             Page("Files");
@@ -754,7 +761,8 @@ namespace VIctyx
             Option(sec, "Stay", "Keep the launcher open", null, null);
             var report = new Button { Style = (Style)window.FindResource("Ghost"), Content = "Save report", Height = 30 };
             report.Click += delegate { SaveReport(); };
-            Option(sec, null, "Report a problem", "Puts the last log, your settings and your PC's parts in one zip for a bug report. Your name and folders are taken out, and nothing is sent.", report);
+            Option(sec, null, "Report a problem", "Puts the logs, your settings, your PC's parts and the last sessions in one zip for a bug report. Your name and folders are taken out, and nothing is sent. Sessions also has Copy summary.", report);
+            StoragePart();
 
 
             sens.Text = "0"; stream.Text = "0"; card.Text = "0";
@@ -764,6 +772,8 @@ namespace VIctyx
         void Changed(string key = null)
         {
             if (loading) return;
+            // (Not a setting of the picture or the speed: the preset stays.)
+            if (key == "NoMods") { Update(); return; }
             if (key == "Versions" || key == "AutoUpdate" || key == "CheckUpdates")
             {
                 if (key == "Versions") { found = null; updateText = ""; }
@@ -878,6 +888,7 @@ namespace VIctyx
                 if (On("InvertY")) env["VICTYX_MOUSE_INVERT_Y"] = "1";
             }
             if (On("Overlay")) env["VICTYX_PERF_OVERLAY"] = "1";
+            if (On("NoMods")) env["VICTYX_NO_MODS"] = "1";
             if (On("Hdr")) env["VICTYX_HDR"] = "1";
             if (On("AntiLag") && !On("Fg")) env["VICTYX_ANTILAG2"] = "1";
             if (On("Borderless")) env["VICTYX_DISPLAY_MODE"] = "borderless";
@@ -966,6 +977,8 @@ namespace VIctyx
             else { note.Text = "The first start prepares shaders and can take several minutes."; note.Foreground = B("Faint"); }
             note.ToolTip = note.Text;
             Find<Button>("GoButton").IsEnabled = problem == "";
+            // (Settings changed: the checks before a start are made again.)
+            Find<Button>("GoButton").Content = "Launch"; problemsShown = null;
             Find<Button>("BenchButton").IsEnabled = problem == "";
             Find<Button>("TuneButton").IsEnabled = problem == "";
             Find<Button>("DeepButton").IsEnabled = problem == "";
@@ -990,6 +1003,7 @@ namespace VIctyx
             st["Card"] = (int)Number(card, 65536, true);
             st["More"] = more.Text; st["Game"] = GameDir(); st["Saves"] = savesBox.Text.Trim(); st["Data"] = dataBox.Text.Trim();
             st["Preset"] = CurrentPreset(); st["UpscalerAsked"] = upscalerAsked; st["VersionsAsked"] = versionsAsked;
+            st["UserPresets"] = UserPresetsState();
             foreach (var kv in picks) st[kv.Key] = kv.Value.SelectedIndex;
             foreach (var kv in checks) st[kv.Key] = kv.Value.IsChecked == true;
             var dir = System.IO.Path.GetDirectoryName(stateFile);
@@ -1031,6 +1045,7 @@ namespace VIctyx
             if (str("Data") != null) dataBox.Text = str("Data");
             upscalerAsked = str("UpscalerAsked") == "True";
             versionsAsked = str("VersionsAsked") == "True";
+            UserPresetsRead(have);
             var preset = str("Preset");
             return preset != null && presetButtons.ContainsKey(preset) ? preset : "Custom";
         }
@@ -1352,6 +1367,7 @@ namespace VIctyx
                 psi.EnvironmentVariables.Remove(k);
             foreach (var kv in env) psi.EnvironmentVariables[kv.Key] = kv.Value;
             if (logFile != "") psi.EnvironmentVariables["VICTYX_LOG_FILE"] = logFile;
+            MarkStart(with);
             started = Process.Start(psi);
             startedAt = DateTime.Now;
             note.Text = deepSide != null ? "Deep tune: start " + (deepDone.Count + 1) + " of " + (deepDone.Count + deepToRun.Count + 1) + ". The game plays by itself; leave the pad and keyboard alone." : tune ? "Tune: load your game as usual. " + TuneLaps() + " laps follow by themselves (about " + TuneMinutes() + " minutes); close the game after the last, and what was faster is kept here." : benchmark ? "Benchmark: load your game as usual. The lap starts by itself and its result is shown at its end and here." : "Starting…";
@@ -1413,7 +1429,7 @@ namespace VIctyx
                     watch.Stop();
                     if (started.ExitCode != 0 || (DateTime.Now - startedAt).TotalSeconds < 20)
                     {
-                        note.Text = "The game stopped: " + LastLine(); note.Foreground = B("Warn"); note.ToolTip = note.Text;
+                        note.Text = "The game stopped: " + LastLine() + " (Sessions: Save report)"; note.Foreground = B("Warn"); note.ToolTip = note.Text;
                         window.Show(); window.Activate();
                     }
                     else if (!On("Stay")) window.Close();
@@ -1633,9 +1649,12 @@ namespace VIctyx
             pc = ReadPc();
             HeapRow(heapSlot);
             Advise();
+            PresetFit();
             chips[advicePreset].Visibility = Visibility.Visible;
             var start = "";
             try { start = ReadState(); } catch { start = ""; }
+            // (The last session's record kept, before anything reads the sessions.)
+            if (start != "") SessionsKeep();
             if (start != "") { presetButtons[start].IsChecked = true; loading = false; Update(); }
             else
             {
@@ -1675,7 +1694,7 @@ namespace VIctyx
             {
                 string exe; List<string> args; SortedDictionary<string, string> env;
                 Plan(out exe, out args, out env);
-                var lines = new List<string> { "preset: " + CurrentPreset(), "problem: " + problem, "note: " + Find<TextBlock>("Note").Text, "session: " + (opts.ContainsKey("session") ? SessionRecord(File.ReadAllText(opts["session"])) : LastSession()), "chip: " + Find<TextBlock>("Chip").Text, "pc: " + pc.Ram + " GB, " + pc.Vram + " GB, " + pc.Card + ", " + pc.Threads + " threads", "ticked: " + string.Join(" ", checks.Where(kv => kv.Value.IsChecked == true).Select(kv => kv.Key)), "args: " + string.Join(" ", args.Select(Quote)) };
+                var lines = new List<string> { "preset: " + CurrentPreset(), "problem: " + problem, "known: " + string.Join(" | ", KnownProblems()), "mods: " + string.Join(", ", ModsOn().Select(m => m.Name)), "note: " + Find<TextBlock>("Note").Text, "session: " + (opts.ContainsKey("session") ? SessionRecord(File.ReadAllText(opts["session"])) : LastSession()), "chip: " + Find<TextBlock>("Chip").Text, "pc: " + pc.Ram + " GB, " + pc.Vram + " GB, " + pc.Card + ", " + pc.Threads + " threads", "ticked: " + string.Join(" ", checks.Where(kv => kv.Value.IsChecked == true).Select(kv => kv.Key)), "args: " + string.Join(" ", args.Select(Quote)) };
                 lines.AddRange(env.Select(kv => kv.Key + "=" + kv.Value));
                 // (--benchmark <file>: a result to read, and what a benchmark would be started with.)
                 if (opts.ContainsKey("benchmark"))
@@ -1740,7 +1759,7 @@ namespace VIctyx
                 Directory.CreateDirectory(d);
                 Process.Start(new ProcessStartInfo { FileName = d, UseShellExecute = true });
             };
-            Find<Button>("GoButton").Click += delegate { if (UpscalerThere()) Launch(); };
+            Find<Button>("GoButton").Click += delegate { LaunchPressed(); };
             Find<Button>("BenchButton").Click += delegate { Launch(true); };
             Find<Button>("TuneButton").Click += delegate { Launch(true, true); };
             Find<Button>("DeepButton").Click += delegate { DeepStart(); };

@@ -26,7 +26,7 @@ Outside the workspace:
 
 | Folder | What it holds |
 | --- | --- |
-| [`launcher`](../launcher) | `VIctyx.exe` and the setup, in C# (WPF, .NET Framework 4.8). `VIctyx.cs` is the window, `AddOns.cs` the Add-ons tab, `Setup.cs` installing and removing. It starts `victyx-engine.exe` with environment variables. |
+| [`launcher`](../launcher) | `VIctyx.exe` and the setup, in C# (WPF, .NET Framework 4.8). `VIctyx.cs` is the window, `AddOns.cs` the Add-ons tab, `Mods.cs` the Mods tab, `Sessions.cs` the Sessions tab and the report, `Storage.cs` storage and save checkpoints, `Checks.cs` the checks before a start and whether a preset fits, `UserPresets.cs` the player's own presets, `Setup.cs` installing and removing. It starts `victyx-engine.exe` with environment variables. |
 | [`shaders/replace`](../shaders/replace) | Replacement shaders in HLSL. The engine's build script compiles them into `target/shader-replace`. |
 | [`locales`](../locales) | Texts of the menu and panels. |
 | [`linux`](../linux) | Build, setup and start scripts for Linux ([linux.md](linux.md)). |

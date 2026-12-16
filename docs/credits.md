@@ -72,6 +72,8 @@ Written anew for VIctyx unless the source file says it is ported:
 - **conewaffler (larpcity/larp):** one lighting shader that ran out of registers on Radeon cards.
 - **Edynu/larp-amd-rdna** and **larp-amd-21x9-custom:** copying shared tails in shaders, for Radeon cards.
 - **[VIctory-MA](https://github.com/MahanYTT/VIctory-MA)** by MahanYTT: its reworked versions of 67 of the hand-written replacement shaders.
+- **[VILauncher](https://github.com/dazacode/vilauncher)** by dazacode: the launcher's mods tab, checks before a start, session records, storage panel, save checkpoints and own presets follow its player-side features (ideas only; none of its code).
+- **[Keystone](https://github.com/dazacode/keystone)** by dazacode: the engine loads Keystone's boot folder (`LARP_MODS_DIR`) as its `prepare` hands it over.
 - **OceanDrive, jaxe, larpcity-neo, Mandy** and **SousaTrashBin/larp:** named in the source where they are used.
 
 ## Add-ons

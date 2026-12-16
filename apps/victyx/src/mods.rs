@@ -7,6 +7,9 @@
 //!   Streamline files exist on RTX 30/20-series GPUs via `fg_choice`).
 //! - Built-in `mods\` loader: loads every `.dll` / `.asi` in `<victyx-root>\mods`, `<exe-dir>\mods`,
 //!   and `%LOCALAPPDATA%\victyx\mods` (deduplicated by filename). Set `VICTYX_NO_MODS=1` to disable.
+//!   `LARP_MODS_DIR=<folder>`, as Keystone's `prepare` writes it (its boot folder, holding
+//!   `keystone-loader.dll`), is loaded first: Keystone's loader then loads the mods in the game
+//!   folder's `mods`, which VIctyx itself does not read.
 //!   The `.asi` files beside `ViceHook.dll` are left to ViceHook, which loads them itself,
 //!   once it has loaded; if it fails to load, VIctyx loads them as without it.
 //! - A `winmm.dll` proxy beside `victyx-engine.exe`: `winmm.dll` is delay-loaded (`build.rs`), so it is
@@ -434,24 +437,38 @@ fn load_folders(
     }
 }
 
-/// Loads `.dll` and `.asi` mods from `<victyx-root>\mods`, `<exe-dir>\mods`, and
-/// `%LOCALAPPDATA%\victyx\mods` ([`load_folders`]).
+/// The folders mods are loaded from, in order: Keystone's boot folder when
+/// `LARP_MODS_DIR` names one (its loader guards the mods it loads, so it comes
+/// first), then `<victyx-root>\mods`, `<exe-dir>\mods` and
+/// `%LOCALAPPDATA%\victyx\mods`.
+fn mod_dirs(bin_dir: Option<&Path>, local: Option<&Path>, keystone: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(boot) = keystone.filter(|p| !p.as_os_str().is_empty()) {
+        dirs.push(boot.to_path_buf());
+    }
+    if let Some(bin_dir) = bin_dir {
+        if let Some(root) = bin_dir.parent() {
+            dirs.push(root.join("mods"));
+        }
+        dirs.push(bin_dir.join("mods"));
+    }
+    if let Some(local) = local {
+        dirs.push(local.join("victyx").join("mods"));
+    }
+    dirs
+}
+
+/// Loads `.dll` and `.asi` mods from the folders of [`mod_dirs`] ([`load_folders`]).
 pub fn load_mods() {
     if std::env::var("VICTYX_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         return;
     }
-    let mut dirs = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(bin_dir) = exe.parent() {
-            if let Some(root) = bin_dir.parent() {
-                dirs.push(root.join("mods"));
-            }
-            dirs.push(bin_dir.join("mods"));
-        }
-    }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
-        dirs.push(local.join("victyx").join("mods"));
-    }
+    let exe = std::env::current_exe().ok();
+    let dirs = mod_dirs(
+        exe.as_deref().and_then(Path::parent),
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).as_deref(),
+        std::env::var_os("LARP_MODS_DIR").map(PathBuf::from).as_deref(),
+    );
 
     let folders: Vec<Vec<PathBuf>> = dirs
         .iter()
@@ -634,6 +651,26 @@ fn module_path_growing(buf: &mut [u16], mut get: impl FnMut(&mut [u16]) -> usize
 #[cfg(test)]
 mod load_folders_tests {
     use super::*;
+
+    /// Keystone's contract (`keystone prepare --json`): the port loads the
+    /// `.dll` files of `LARP_MODS_DIR`; its loader comes before VIctyx's own
+    /// folders, and an empty or missing value adds nothing.
+    #[test]
+    fn keystone_boot_folder_comes_first_and_only_when_named() {
+        let bin = Path::new(r"C:\VIctyx\bin");
+        let local = Path::new(r"C:\Users\p\AppData\Local");
+        let ours = vec![
+            PathBuf::from(r"C:\VIctyx\mods"),
+            PathBuf::from(r"C:\VIctyx\bin\mods"),
+            PathBuf::from(r"C:\Users\p\AppData\Local\victyx\mods"),
+        ];
+        assert_eq!(mod_dirs(Some(bin), Some(local), None), ours);
+        assert_eq!(mod_dirs(Some(bin), Some(local), Some(Path::new(""))), ours);
+        let boot = Path::new(r"D:\Game\mods\.keystone\boot");
+        let with = mod_dirs(Some(bin), Some(local), Some(boot));
+        assert_eq!(with[0], boot);
+        assert_eq!(with[1..], ours[..]);
+    }
 
     fn folder(dir: &str, files: &[&str]) -> Vec<PathBuf> {
         files.iter().map(|f| Path::new(dir).join(f)).collect()

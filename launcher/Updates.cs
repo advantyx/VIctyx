@@ -276,6 +276,9 @@ namespace VIctyx
         void HandOver(string zip, string name)
         {
             if (started != null || Process.GetProcessesByName("victyx-engine").Length > 0) { updateText = "Close the game first."; return; }
+            // (The saves kept first: an update that goes wrong cannot take them.)
+            try { Checkpoint("before-" + name); }
+            catch (Exception e) { updateText = "Not updated: the saves checkpoint before it failed (" + e.Message + ")."; return; }
             try
             {
                 SaveState();

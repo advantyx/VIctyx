@@ -53,7 +53,11 @@ Settings, System, Display, Graphics, and set it to High performance.
 | 8 GB | 8 GB card |
 | 6 GB | 8 GB card, with Render size at Ultra performance. It may still run out |
 
-With less than 24 GB of RAM, take Low memory on a 10 GB or larger card too.
+With less than 24 GB of RAM, take Low memory on a 10 GB or larger card too. A preset that likely does not fit your PC
+says so under its name, and pressing **Launch** with settings that do not fit says so once more before the game starts.
+
+**Save as preset**, under the presets, keeps every setting of the window under a name of yours. It is then listed with
+the others; right-click it to delete it.
 
 Leave the two memory budgets under **Advanced** as the preset sets them. 0 is automatic: a card under 10 GB then gets a
 smaller streaming budget by itself. The 8 GB card preset sets 3000 MB instead; try 0 if the game still runs out of video
@@ -67,6 +71,10 @@ memory. One set far too low makes roads and faces go missing.
   data folder (`VIctyx-data`, beside the VIctyx folder) and stay. A version that changes the shader translator prepares
   shaders again; its release notes say so.
 - **The graphics driver:** shaders are prepared again after a driver update.
+
+Before every update from the **Updates** tab, the launcher keeps your saves in a checkpoint. They are listed under
+**Files**, **Save checkpoints**, where **Make one now** adds one and **Put back** returns the saves of then (the saves of
+now are kept in a checkpoint first). The newest 10 are kept.
 
 ## 5. Saves from another program
 
@@ -94,3 +102,12 @@ $env:VICTYX_CACHE_DIR = "D:\VIctyx-data\cache"
 
 Use `--console series-s` for the lighter profile. Settings are environment variables, listed in
 [environment-variables.md](environment-variables.md).
+
+## 8. Mods
+
+The **Mods** tab lists the `.dll` and `.asi` files the game loads when it starts, from VIctyx's `mods` folder (beside
+`VIctyx.exe`), `bin\mods`, and `%LOCALAPPDATA%\victyx\mods`. Each has a switch: off moves the file into an `off` folder
+beside it, which the game does not look in. **Add a mod** copies files into VIctyx's `mods` folder. **Start without mods**
+leaves every mod out at the next start without moving anything, for finding out whether one causes a problem.
+
+A mod runs inside the game with the game's rights. Add only files from people you trust: VIctyx does not check them.
