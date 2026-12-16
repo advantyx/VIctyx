@@ -7,6 +7,8 @@
 //                            --picture <png>  (draws the window to a picture, shows nothing; --height <px>,
 //                             --scroll <px>, --tab "<name>;<name>", --open "<group>;<group>")
 //                            --report <zip>   (writes the report the Save report button would)
+//                            --checkpoint <file>, --put-back <zip>  (as Make one now and Put back would, without
+//                             asking; the checkpoint made, or what the note says, written to the file / --said <file>)
 //                            --go 1           (presses Launch once the window is up)
 //                            --install <add-on>, --remove <add-on>  (as its button would; with --said <file> for
 //                             the answer and --source <address> to take the files from there)
@@ -1682,6 +1684,13 @@ namespace VIctyx
                 return 0;
             }
             if (opts.ContainsKey("report")) { WriteReport(opts["report"]); return 0; }
+            if (opts.ContainsKey("checkpoint")) { File.WriteAllText(opts["checkpoint"], Checkpoint("by-hand") ?? "none"); return 0; }
+            if (opts.ContainsKey("put-back"))
+            {
+                PutBack(opts["put-back"], false);
+                if (opts.ContainsKey("said")) File.WriteAllText(opts["said"], Find<TextBlock>("Note").Text);
+                return 0;
+            }
             if (opts.ContainsKey("install") || opts.ContainsKey("remove"))
             {
                 var remove = opts.ContainsKey("remove");

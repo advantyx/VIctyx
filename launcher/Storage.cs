@@ -123,11 +123,11 @@ namespace VIctyx
                 var d = new DirectoryInfo(part.Dir);
                 if (d.Exists)
                 {
-                    foreach (var f in d.EnumerateFiles("*", SearchOption.AllDirectories).ToList())
+                    foreach (var f in FilesBelow(d).ToList())
                         if (part.Only == null || part.Only(f))
                             try { f.Attributes = FileAttributes.Normal; f.Delete(); } catch (Exception) { failed++; }
                     // (Folders left empty go too, the deepest first.)
-                    foreach (var sub in d.EnumerateDirectories("*", SearchOption.AllDirectories).OrderByDescending(x => x.FullName.Length).ToList())
+                    foreach (var sub in DirsBelow(d).OrderByDescending(x => x.FullName.Length).ToList())
                         try { if (!sub.EnumerateFileSystemInfos().Any()) sub.Delete(); } catch (Exception) { }
                 }
                 note.Text = part.Title + (failed == 0 ? " cleared." : " cleared, but " + failed + " files were in use and stay.");
@@ -146,32 +146,74 @@ namespace VIctyx
         string TitleDir() { return System.IO.Path.Combine(DataDir(), @"data\7952987A"); }
         string CheckpointDir() { return System.IO.Path.Combine(DataDir(), "checkpoints"); }
 
-        // The saves in a zip named for now and `why`; the file, or null when there are no saves. Throws on failure.
-        string Checkpoint(string why)
+        // Files below `d`, not through junctions or links (a folder moved elsewhere by one keeps its files).
+        static IEnumerable<FileInfo> FilesBelow(DirectoryInfo d)
+        {
+            var dirs = new Stack<DirectoryInfo>();
+            dirs.Push(d);
+            while (dirs.Count > 0)
+            {
+                var one = dirs.Pop();
+                foreach (var f in one.GetFiles())
+                    if ((f.Attributes & FileAttributes.ReparsePoint) == 0) yield return f;
+                foreach (var sub in one.GetDirectories())
+                    if ((sub.Attributes & FileAttributes.ReparsePoint) == 0) dirs.Push(sub);
+            }
+        }
+
+        // Folders below `d` (not `d`), not through junctions or links.
+        static IEnumerable<DirectoryInfo> DirsBelow(DirectoryInfo d)
+        {
+            var dirs = new Stack<DirectoryInfo>();
+            dirs.Push(d);
+            while (dirs.Count > 0)
+                foreach (var sub in dirs.Pop().GetDirectories())
+                    if ((sub.Attributes & FileAttributes.ReparsePoint) == 0) { dirs.Push(sub); yield return sub; }
+        }
+
+        // The saves in a zip named for now and `why`; the file, or null when there are no saves. All or nothing:
+        // written to a .part file first, which goes on failure. Throws on failure. The newest CheckpointsKept stay,
+        // and `keep` (a checkpoint about to be put back) whatever its age.
+        string Checkpoint(string why, string keep = null)
         {
             var title = TitleDir();
-            if (!SaveParts.Any(p => Directory.Exists(System.IO.Path.Combine(title, p)))) return null;
+            var files = SaveParts
+                .Select(p => new DirectoryInfo(System.IO.Path.Combine(title, p)))
+                .Where(d => d.Exists)
+                .SelectMany(d => FilesBelow(d).Select(f => new { Part = d.Name, From = d, File = f }))
+                .ToList();
+            if (files.Count == 0) return null;
             var dir = CheckpointDir();
             Directory.CreateDirectory(dir);
+            foreach (var stray in new DirectoryInfo(dir).GetFiles("*.part"))
+                try { stray.Delete(); } catch (Exception) { }
             var safe = new string(why.Select(c => char.IsLetterOrDigit(c) || c == '.' ? c : '-').ToArray()).Trim('-');
-            var zip = System.IO.Path.Combine(dir, "saves-" + DateTime.Now.ToString("yyyy-MM-dd-HHmmss", Inv) + (safe != "" ? "-" + safe : "") + ".zip");
+            var stem = System.IO.Path.Combine(dir, "saves-" + DateTime.Now.ToString("yyyy-MM-dd-HHmmss", Inv) + (safe != "" ? "-" + safe : ""));
+            var zip = stem + ".zip";
+            for (var n = 2; File.Exists(zip); n++) zip = stem + "-" + n + ".zip";
             var temp = zip + ".part";
-            if (File.Exists(temp)) File.Delete(temp);
-            using (var z = ZipFile.Open(temp, ZipArchiveMode.Create))
-                foreach (var part in SaveParts)
-                {
-                    var from = new DirectoryInfo(System.IO.Path.Combine(title, part));
-                    if (!from.Exists) continue;
-                    foreach (var f in from.EnumerateFiles("*", SearchOption.AllDirectories))
+            try
+            {
+                using (var z = ZipFile.Open(temp, ZipArchiveMode.Create))
+                    foreach (var one in files)
                     {
-                        var name = part + "/" + f.FullName.Substring(from.FullName.Length).TrimStart('\\').Replace('\\', '/');
-                        using (var src = new FileStream(f.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                        using (var dst = z.CreateEntry(name, CompressionLevel.Optimal).Open()) src.CopyTo(dst);
+                        var name = one.Part + "/" + one.File.FullName.Substring(one.From.FullName.Length).TrimStart('\\').Replace('\\', '/');
+                        var entry = z.CreateEntry(name, CompressionLevel.Optimal);
+                        entry.LastWriteTime = one.File.LastWriteTime;
+                        using (var src = new FileStream(one.File.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                        using (var dst = entry.Open()) src.CopyTo(dst);
                     }
-                }
-            File.Move(temp, zip);
-            foreach (var old in new DirectoryInfo(dir).GetFiles("saves-*.zip").OrderByDescending(f => f.Name).Skip(CheckpointsKept))
-                try { old.Delete(); } catch (Exception) { }
+                File.Move(temp, zip);
+            }
+            catch (Exception)
+            {
+                try { File.Delete(temp); } catch (Exception) { }
+                throw;
+            }
+            var kept = keep == null ? null : System.IO.Path.GetFullPath(keep);
+            foreach (var old in new DirectoryInfo(dir).GetFiles("saves-*.zip").OrderByDescending(f => f.LastWriteTimeUtc).Skip(CheckpointsKept))
+                if (!string.Equals(old.FullName, kept, StringComparison.OrdinalIgnoreCase))
+                    try { old.Delete(); } catch (Exception) { }
             return zip;
         }
 
@@ -182,6 +224,7 @@ namespace VIctyx
             make.Click += delegate
             {
                 var note = Find<TextBlock>("Note");
+                if (Process.GetProcessesByName("victyx-engine").Length > 0) { note.Text = "Close the game first: it may be writing a save."; note.Foreground = B("Warn"); note.ToolTip = note.Text; return; }
                 try { var made = Checkpoint("by-hand"); note.Text = made == null ? "There are no saves yet." : "Checkpoint made."; note.Foreground = B("Faint"); }
                 catch (Exception e) { note.Text = "The checkpoint was not made: " + e.Message; note.Foreground = B("Warn"); }
                 note.ToolTip = note.Text;
@@ -203,12 +246,12 @@ namespace VIctyx
             checkpointRows.Clear();
             var before = checkpointList.Children.Count;
             FileInfo[] all;
-            try { var d = new DirectoryInfo(CheckpointDir()); all = d.Exists ? d.GetFiles("saves-*.zip").OrderByDescending(f => f.Name).ToArray() : new FileInfo[0]; }
+            try { var d = new DirectoryInfo(CheckpointDir()); all = d.Exists ? d.GetFiles("saves-*.zip").OrderByDescending(f => f.LastWriteTimeUtc).ToArray() : new FileInfo[0]; }
             catch (Exception) { all = new FileInfo[0]; }
             foreach (var one in all)
             {
                 var f = one;
-                var why = System.Text.RegularExpressions.Regex.Match(f.Name, @"^saves-\d{4}-\d\d-\d\d-\d{6}-?(.*)\.zip$").Groups[1].Value;
+                var why = System.Text.RegularExpressions.Regex.Match(f.Name, @"^saves-\d{4}-\d\d-\d\d-\d{6}-?(.*?)(-\d+)?\.zip$").Groups[1].Value;
                 var words = why == "by-hand" ? "made by hand" : why.StartsWith("before-") ? why.Replace('-', ' ') : why == "" ? "" : why.Replace('-', ' ');
                 var back = new Button { Style = (Style)window.FindResource("Ghost"), Content = "Put back", Height = 30, MinWidth = 90 };
                 back.Click += delegate { PutBack(f.FullName); };
@@ -217,38 +260,56 @@ namespace VIctyx
             for (var i = before; i < checkpointList.Children.Count; i++) checkpointRows.Add(checkpointList.Children[i]);
         }
 
-        void PutBack(string zip)
+        void PutBack(string zip, bool ask = true)
         {
             var note = Find<TextBlock>("Note");
             if (Process.GetProcessesByName("victyx-engine").Length > 0) { note.Text = "Close the game first."; note.Foreground = B("Warn"); return; }
-            if (MessageBox.Show(window, "Put back the saves of " + File.GetLastWriteTime(zip).ToString("d MMM yyyy, HH:mm", Inv) + "? The saves of now are kept in a checkpoint first.", "VIctyx", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+            if (ask && MessageBox.Show(window, "Put back the saves of " + File.GetLastWriteTime(zip).ToString("d MMM yyyy, HH:mm", Inv) + "? The saves of now are kept in a checkpoint first.", "VIctyx", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             var title = TitleDir();
             var fresh = title + ".putback";
             var old = title + ".before-putback";
+            // Each move made, to undo in reverse: (from, to).
+            var moved = new List<KeyValuePair<string, string>>();
             try
             {
-                Checkpoint("before-put-back");
+                Checkpoint("before-put-back", zip);
                 if (Directory.Exists(fresh)) Directory.Delete(fresh, true);
                 ZipFile.ExtractToDirectory(zip, fresh);
+                // Only the parts the checkpoint holds are put back; the others stay as they are.
+                var parts = SaveParts.Where(p => Directory.Exists(System.IO.Path.Combine(fresh, p))).ToList();
+                if (parts.Count == 0) throw new InvalidDataException("this checkpoint holds no saves.");
                 Directory.CreateDirectory(title);
                 if (Directory.Exists(old)) Directory.Delete(old, true);
                 Directory.CreateDirectory(old);
-                // The parts of now aside, those of the checkpoint in their place; the parts of now go once all moved.
-                foreach (var part in SaveParts)
-                    if (Directory.Exists(System.IO.Path.Combine(title, part))) Directory.Move(System.IO.Path.Combine(title, part), System.IO.Path.Combine(old, part));
-                foreach (var part in SaveParts)
-                    if (Directory.Exists(System.IO.Path.Combine(fresh, part))) Directory.Move(System.IO.Path.Combine(fresh, part), System.IO.Path.Combine(title, part));
-                Directory.Delete(old, true);
-                Directory.Delete(fresh, true);
-                note.Text = "Saves put back."; note.Foreground = B("Faint");
+                foreach (var part in parts)
+                {
+                    var now = System.IO.Path.Combine(title, part);
+                    if (Directory.Exists(now)) { Directory.Move(now, System.IO.Path.Combine(old, part)); moved.Add(new KeyValuePair<string, string>(now, System.IO.Path.Combine(old, part))); }
+                    Directory.Move(System.IO.Path.Combine(fresh, part), now);
+                    moved.Add(new KeyValuePair<string, string>(System.IO.Path.Combine(fresh, part), now));
+                }
             }
             catch (Exception e)
             {
-                // (What was moved aside goes back where nothing took its place.)
-                foreach (var part in SaveParts)
-                    try { if (Directory.Exists(System.IO.Path.Combine(old, part)) && !Directory.Exists(System.IO.Path.Combine(title, part))) Directory.Move(System.IO.Path.Combine(old, part), System.IO.Path.Combine(title, part)); } catch (Exception) { }
-                note.Text = "The saves were not put back: " + e.Message + " Your saves are in the newest checkpoint."; note.Foreground = B("Warn");
+                var undone = true;
+                for (var i = moved.Count - 1; i >= 0; i--)
+                    try { Directory.Move(moved[i].Value, moved[i].Key); } catch (Exception) { undone = false; }
+                // (Once all is back, what was unpacked and the empty folder beside it go.)
+                if (undone)
+                    foreach (var d in new[] { fresh, old })
+                        try { if (Directory.Exists(d) && (d == fresh || !Directory.EnumerateFileSystemEntries(d).Any())) Directory.Delete(d, true); } catch (Exception) { }
+                note.Text = "The saves were not put back: " + e.Message + (undone ? " Your saves are as they were." : " Your saves of now are in the newest checkpoint; put that one back.");
+                note.Foreground = B("Warn");
+                note.ToolTip = note.Text;
+                CheckpointsShow();
+                return;
             }
+            // Put back. What is left of the two folders goes; if it cannot, it only takes room.
+            var left = false;
+            foreach (var d in new[] { old, fresh })
+                try { if (Directory.Exists(d)) Directory.Delete(d, true); } catch (Exception) { left = true; }
+            note.Text = "Saves put back." + (left ? " A folder beside them could not be removed: " + old + "." : "");
+            note.Foreground = B("Faint");
             note.ToolTip = note.Text;
             CheckpointsShow();
         }

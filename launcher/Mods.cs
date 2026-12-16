@@ -171,14 +171,20 @@ namespace VIctyx
                 {
                     var dest = System.IO.Path.Combine(dir, System.IO.Path.GetFileName(file));
                     if (string.Equals(System.IO.Path.GetFullPath(file), System.IO.Path.GetFullPath(dest), StringComparison.OrdinalIgnoreCase)) continue;
-                    if (File.Exists(dest) && MessageBox.Show(window, System.IO.Path.GetFileName(file) + " is already in the mods folder. Put the new one in its place?", "VIctyx", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) continue;
-                    File.Copy(file, dest, true);
+                    var off = System.IO.Path.Combine(dir, "off", System.IO.Path.GetFileName(file));
+                    var there = File.Exists(dest) ? dest : File.Exists(off) ? off : null;
+                    if (there != null && MessageBox.Show(window, System.IO.Path.GetFileName(file) + " is already in the mods folder" + (there == off ? ", turned off" : "") + ". Put the new one in its place?", "VIctyx", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) continue;
+                    // Copied whole beside it first: a copy cut short never takes the place of a mod.
+                    var temp = (there ?? dest) + ".part";
+                    File.Copy(file, temp, true);
+                    if (there != null) File.Delete(there);
+                    File.Move(temp, there ?? dest);
                     added.Add(System.IO.Path.GetFileNameWithoutExtension(file));
                 }
                 note.Text = added.Count == 0 ? "No mod was added." : "Added: " + string.Join(", ", added) + ". It loads from the next start.";
                 note.Foreground = B("Faint");
             }
-            catch (Exception e) { note.Text = "The mod was not added: " + e.Message; note.Foreground = B("Warn"); }
+            catch (Exception e) { note.Text = (added.Count > 0 ? "Added: " + string.Join(", ", added) + ". " : "") + "A mod was not added: " + e.Message; note.Foreground = B("Warn"); }
             note.ToolTip = note.Text;
             ModsShow();
         }
